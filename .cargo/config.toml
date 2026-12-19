@@ -1,0 +1,4 @@
+[registry]
+# Delay adopting newly published crate versions by 1 day as a supply-chain
+# cooldown (Cargo 1.100+, RFC 3923).
+global-min-publish-age = "1 day"

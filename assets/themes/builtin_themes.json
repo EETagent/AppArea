@@ -1,0 +1,148 @@
+{
+  "schema_version": 1,
+  "themes": [
+    {
+      "id": "classic_blue",
+      "name_en": "Vita Blue",
+      "name_cs": "Vita modrá",
+      "source": "vitaboard",
+      "top_color": [0.005, 0.068, 0.275],
+      "mid_color": [0.025, 0.245, 0.585],
+      "glow_color": [0.640, 0.895, 0.985],
+      "bottom_color": [0.075, 0.515, 0.825],
+      "ribbon_tint": [0.880, 0.975, 1.000]
+    },
+    {
+      "id": "emerald_green",
+      "name_en": "Emerald Green",
+      "name_cs": "Smaragdová zelená",
+      "source": "vitaboard",
+      "top_color": [0.005, 0.135, 0.045],
+      "mid_color": [0.032, 0.415, 0.125],
+      "glow_color": [0.665, 0.975, 0.725],
+      "bottom_color": [0.055, 0.695, 0.215],
+      "ribbon_tint": [0.900, 1.000, 0.925]
+    },
+    {
+      "id": "aqua_cyan",
+      "name_en": "Aqua Cyan",
+      "name_cs": "Azurová",
+      "source": "vitaboard",
+      "top_color": [0.006, 0.150, 0.250],
+      "mid_color": [0.030, 0.440, 0.580],
+      "glow_color": [0.580, 0.940, 0.980],
+      "bottom_color": [0.080, 0.680, 0.780],
+      "ribbon_tint": [0.860, 0.990, 1.000]
+    },
+    {
+      "id": "royal_purple",
+      "name_en": "Royal Purple",
+      "name_cs": "Královská fialová",
+      "source": "vitaboard",
+      "top_color": [0.095, 0.025, 0.245],
+      "mid_color": [0.295, 0.105, 0.575],
+      "glow_color": [0.780, 0.660, 0.980],
+      "bottom_color": [0.425, 0.200, 0.755],
+      "ribbon_tint": [0.930, 0.860, 1.000]
+    },
+    {
+      "id": "sakura_pink",
+      "name_en": "Sakura Pink",
+      "name_cs": "Sakura růžová",
+      "source": "vitaboard",
+      "top_color": [0.275, 0.035, 0.145],
+      "mid_color": [0.640, 0.165, 0.415],
+      "glow_color": [0.990, 0.760, 0.870],
+      "bottom_color": [0.835, 0.305, 0.555],
+      "ribbon_tint": [1.000, 0.900, 0.955]
+    },
+    {
+      "id": "sunset_orange",
+      "name_en": "Sunset Orange",
+      "name_cs": "Západ slunce",
+      "source": "vitaboard",
+      "top_color": [0.240, 0.055, 0.015],
+      "mid_color": [0.680, 0.235, 0.055],
+      "glow_color": [1.000, 0.815, 0.560],
+      "bottom_color": [0.875, 0.425, 0.105],
+      "ribbon_tint": [1.000, 0.930, 0.810]
+    },
+    {
+      "id": "crimson_red",
+      "name_en": "Crimson Red",
+      "name_cs": "Karmínová červená",
+      "source": "vitaboard",
+      "top_color": [0.230, 0.015, 0.030],
+      "mid_color": [0.600, 0.065, 0.110],
+      "glow_color": [0.980, 0.625, 0.645],
+      "bottom_color": [0.780, 0.145, 0.195],
+      "ribbon_tint": [1.000, 0.860, 0.875]
+    },
+    {
+      "id": "graphite",
+      "name_en": "Graphite",
+      "name_cs": "Grafitová",
+      "source": "vitaboard",
+      "top_color": [0.050, 0.058, 0.072],
+      "mid_color": [0.185, 0.205, 0.235],
+      "glow_color": [0.740, 0.785, 0.840],
+      "bottom_color": [0.295, 0.325, 0.370],
+      "ribbon_tint": [0.910, 0.935, 0.970]
+    },
+    {
+      "id": "onyx_black",
+      "name_en": "Onyx Black",
+      "name_cs": "Onyxová černá",
+      "source": "psp2wpp",
+      "top_color": [0.008, 0.010, 0.022],
+      "mid_color": [0.035, 0.048, 0.095],
+      "glow_color": [0.320, 0.440, 0.760],
+      "bottom_color": [0.060, 0.105, 0.220],
+      "ribbon_tint": [0.720, 0.820, 0.960]
+    },
+    {
+      "id": "pearl_white",
+      "name_en": "Pearl White",
+      "name_cs": "Perleťově bílá",
+      "source": "psp2wpp",
+      "top_color": [0.560, 0.610, 0.690],
+      "mid_color": [0.740, 0.780, 0.840],
+      "glow_color": [0.945, 0.965, 0.990],
+      "bottom_color": [0.650, 0.715, 0.805],
+      "ribbon_tint": [1.000, 1.000, 1.000]
+    },
+    {
+      "id": "sapphire_deep",
+      "name_en": "Sapphire Deep",
+      "name_cs": "Hluboký safír",
+      "source": "psp2wpp",
+      "top_color": [0.002, 0.018, 0.098],
+      "mid_color": [0.015, 0.095, 0.345],
+      "glow_color": [0.380, 0.745, 0.960],
+      "bottom_color": [0.032, 0.275, 0.640],
+      "ribbon_tint": [0.780, 0.930, 1.000]
+    },
+    {
+      "id": "cosmic_gold",
+      "name_en": "Cosmic Gold",
+      "name_cs": "Kosmická zlatá",
+      "source": "psp2wpp",
+      "top_color": [0.215, 0.120, 0.025],
+      "mid_color": [0.540, 0.345, 0.075],
+      "glow_color": [0.995, 0.880, 0.560],
+      "bottom_color": [0.735, 0.525, 0.145],
+      "ribbon_tint": [1.000, 0.955, 0.820]
+    },
+    {
+      "id": "lime_citrus",
+      "name_en": "Lime Citrus",
+      "name_cs": "Limetková",
+      "source": "psp2wpp",
+      "top_color": [0.080, 0.215, 0.015],
+      "mid_color": [0.285, 0.585, 0.055],
+      "glow_color": [0.850, 0.995, 0.420],
+      "bottom_color": [0.460, 0.780, 0.105],
+      "ribbon_tint": [0.945, 1.000, 0.760]
+    }
+  ]
+}

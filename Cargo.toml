@@ -1,0 +1,155 @@
+[package]
+name = "apparea"
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+description = "Cross-platform 1:1 PS Vita LiveArea 3D desktop app launcher in Rust + wgpu + winit"
+readme = "README.md"
+
+[features]
+default = ["audio"]
+audio = ["dep:rodio"]
+
+[dependencies]
+# Graphics & Windowing (single lockstep wgpu 30 / winit 0.30 stack)
+wgpu = "30.0"
+winit = { version = "0.30", features = ["rwh_06"] }
+glam = "0.34"
+bytemuck = { version = "1.25", features = ["derive"] }
+raw-window-handle = "0.6"
+pollster = "1.0"
+
+# Text, Images & Zstd Packed Cache
+glyphon = "0.12"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "ico", "bmp"] }
+zstd = "0.14"
+memmap2 = "0.9"
+blake3 = "1"
+
+# Concurrency, Config & Logging
+rayon = "1.12"
+crossbeam-channel = "0.5"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+directories = "6.0"
+thiserror = "2.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Audio, Tray & Global Hotkeys (Settings UI rendered directly on shared wgpu + glyphon — 0 extra deps)
+rodio = { version = "0.23", optional = true }
+tray-icon = "0.28"
+global-hotkey = "0.11"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-core-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "CFArray",
+    "CFBase",
+    "CFCGTypes",
+    "CFDictionary",
+    "CFNumber",
+    "CFString",
+    "objc2",
+] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = [
+    "std",
+    "bitflags",
+    "CGBase",
+    "CGBitmapContext",
+    "CGColorSpace",
+    "CGContext",
+    "CGGeometry",
+    "CGImage",
+    "CGWindow",
+    "objc2",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSBundle",
+    "NSDictionary",
+    "NSFileManager",
+    "NSGeometry",
+    "NSNotification",
+    "NSObject",
+    "NSString",
+    "NSValue",
+    "objc2-core-foundation",
+] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "bitflags",
+    "libc",
+    "NSApplication",
+    "NSClickGestureRecognizer",
+    "NSColor",
+    "NSEvent",
+    "NSGestureRecognizer",
+    "NSGraphicsContext",
+    "NSImage",
+    "NSImageRep",
+    "NSMagnificationGestureRecognizer",
+    "NSMenu",
+    "NSMenuItem",
+    "NSPanGestureRecognizer",
+    "NSPressGestureRecognizer",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSScreen",
+    "NSView",
+    "NSWindow",
+    "NSWorkspace",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
+    "objc2-quartz-core",
+] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = [
+    "std",
+    "CALayer",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+freedesktop-desktop-entry = "0.8"
+freedesktop-icons = "0.4"
+resvg = "0.51"
+x11rb = "0.14"
+ashpd = "0.14"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+    "Win32_System_Pipes",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_HiDpi",
+    "Win32_System_LibraryLoader",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev]
+debug = 0
+
+[profile.dev.package."*"]
+debug = 0
+opt-level = 1
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
