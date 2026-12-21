@@ -19,6 +19,10 @@ use crate::platform::{
 
 pub struct LinuxBackend;
 
+fn intern_atom(conn: &impl Connection, name: &[u8]) -> Option<u32> {
+    Some(conn.intern_atom(false, name).ok()?.reply().ok()?.atom)
+}
+
 impl Default for LinuxBackend {
     fn default() -> Self {
         Self::new()
@@ -112,7 +116,8 @@ impl LinuxBackend {
     fn rasterize_svg_to_rgba8(path: &Path) -> Option<Vec<u8>> {
         let data = fs::read(path).ok()?;
         let opt = resvg::usvg::Options::default();
-        let tree = resvg::usvg::Tree::from_data(&data, &opt).ok()?;
+        let tree =
+            resvg::usvg::Tree::from_data(&data, &opt, &resvg::usvg::Resolvers::default()).ok()?;
         let mut pixmap = resvg::tiny_skia::Pixmap::new(ICON_SIZE, ICON_SIZE)?;
         let tree_size = tree.size();
         let sx = ICON_SIZE as f32 / tree_size.width().max(1.0);
@@ -142,32 +147,19 @@ impl LinuxBackend {
         let Ok((conn, _screen_num)) = x11rb::connect(None) else {
             return;
         };
-        let Ok(wm_state) = conn
-            .intern_atom(false, b"_NET_WM_STATE")
-            .and_then(|c| c.reply())
-        else {
+        let Some(wm_state) = intern_atom(&conn, b"_NET_WM_STATE") else {
             return;
         };
         let mut atoms = Vec::new();
-        if above
-            && let Ok(above_atom) = conn
-                .intern_atom(false, b"_NET_WM_STATE_ABOVE")
-                .and_then(|c| c.reply())
-        {
-            atoms.push(above_atom.atom);
+        if above && let Some(above_atom) = intern_atom(&conn, b"_NET_WM_STATE_ABOVE") {
+            atoms.push(above_atom);
         }
         if skip_chrome {
-            if let Ok(skip_tb) = conn
-                .intern_atom(false, b"_NET_WM_STATE_SKIP_TASKBAR")
-                .and_then(|c| c.reply())
-            {
-                atoms.push(skip_tb.atom);
+            if let Some(skip_tb) = intern_atom(&conn, b"_NET_WM_STATE_SKIP_TASKBAR") {
+                atoms.push(skip_tb);
             }
-            if let Ok(skip_pg) = conn
-                .intern_atom(false, b"_NET_WM_STATE_SKIP_PAGER")
-                .and_then(|c| c.reply())
-            {
-                atoms.push(skip_pg.atom);
+            if let Some(skip_pg) = intern_atom(&conn, b"_NET_WM_STATE_SKIP_PAGER") {
+                atoms.push(skip_pg);
             }
         }
 
@@ -175,7 +167,7 @@ impl LinuxBackend {
         let _ = conn.change_property(
             PropMode::REPLACE,
             xwin,
-            wm_state.atom,
+            wm_state,
             AtomEnum::ATOM,
             32,
             atoms.len() as u32,
@@ -192,37 +184,26 @@ impl LinuxBackend {
             return false;
         };
         let root = screen.root;
-        let Ok(client_list_atom) = conn
-            .intern_atom(false, b"_NET_CLIENT_LIST")
-            .and_then(|c| c.reply())
-        else {
+        let Some(client_list_atom) = intern_atom(&conn, b"_NET_CLIENT_LIST") else {
             return false;
         };
-        let Ok(pid_atom) = conn
-            .intern_atom(false, b"_NET_WM_PID")
-            .and_then(|c| c.reply())
-        else {
+        let Some(pid_atom) = intern_atom(&conn, b"_NET_WM_PID") else {
             return false;
         };
-        let Ok(prop) = conn
-            .get_property(
-                false,
-                root,
-                client_list_atom.atom,
-                AtomEnum::WINDOW,
-                0,
-                4096,
-            )
-            .and_then(|c| c.reply())
+        let Some(prop) = conn
+            .get_property(false, root, client_list_atom, AtomEnum::WINDOW, 0, 4096)
+            .ok()
+            .and_then(|c| c.reply().ok())
         else {
             return false;
         };
 
         for chunk in prop.value.chunks_exact(4) {
             let win = u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-            if let Ok(pid_reply) = conn
-                .get_property(false, win, pid_atom.atom, AtomEnum::CARDINAL, 0, 1)
-                .and_then(|c| c.reply())
+            if let Some(pid_reply) = conn
+                .get_property(false, win, pid_atom, AtomEnum::CARDINAL, 0, 1)
+                .ok()
+                .and_then(|c| c.reply().ok())
                 && pid_reply.value.len() >= 4
             {
                 let pid = u32::from_ne_bytes([
@@ -322,6 +303,13 @@ impl PlatformBackend for LinuxBackend {
                     icon_hint: entry.icon().map(ToOwned::to_owned),
                     exec_args,
                     is_terminal: entry.terminal(),
+                    search_terms: entry
+                        .generic_name(&locale_refs)
+                        .into_iter()
+                        .chain(entry.keywords(&locale_refs).into_iter().flatten())
+                        .filter(|term| !term.is_empty())
+                        .map(std::borrow::Cow::into_owned)
+                        .collect(),
                     aumid: None,
                     mtime_ns,
                 });

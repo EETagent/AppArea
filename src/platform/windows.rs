@@ -146,6 +146,7 @@ impl WindowsBackend {
                         icon_hint: aumid.clone().map(|a| format!("shell:AppsFolder\\{a}")),
                         exec_args: Vec::new(),
                         is_terminal: false,
+                        search_terms: Vec::new(),
                         aumid,
                         mtime_ns: 1,
                     });
@@ -239,6 +240,7 @@ fn collect_lnk_recursive(dir: &Path, seen: &mut HashSet<String>, out: &mut Vec<A
                 icon_hint: Some(path_str),
                 exec_args: Vec::new(),
                 is_terminal: false,
+                search_terms: Vec::new(),
                 aumid: None,
                 mtime_ns,
             });

@@ -675,6 +675,12 @@ impl<'a, 'frame> PageRows<'a, 'frame> {
                 l10n.search_include_folders(),
                 &mut s.search_include_folders,
             );
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            self.checkbox(
+                icon,
+                l10n.search_match_metadata(),
+                &mut s.search_match_metadata,
+            );
             if s.search_include_folders {
                 self.checkbox(
                     icon,

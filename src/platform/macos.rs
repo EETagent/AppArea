@@ -21,8 +21,8 @@ use objc2_core_graphics::{
     kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer, kCGWindowOwnerPID,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSBundle, NSFileManager, NSNumber, NSPoint, NSRect, NSSize, NSString,
-    ns_string,
+    MainThreadMarker, NSArray, NSBundle, NSFileManager, NSNumber, NSPoint, NSRect, NSSize,
+    NSString, ns_string,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
@@ -60,8 +60,8 @@ impl MacOsBackend {
             let bundle = NSBundle::bundleWithPath(&ns_resolved);
 
             // Skip background-only helper bundles (`LSBackgroundOnly = true`)
-            if let Some(ref b) = bundle
-                && let Some(info) = b.infoDictionary()
+            let info = bundle.as_ref().and_then(|b| b.infoDictionary());
+            if let Some(ref info) = info
                 && let Some(val) = info.objectForKey(ns_string!("LSBackgroundOnly"))
             {
                 let is_background_only = if let Some(num) = val.downcast_ref::<NSNumber>() {
@@ -108,6 +108,39 @@ impl MacOsBackend {
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_nanos() as u64);
 
+            let mut search_terms = Vec::new();
+            let mut add = |name: String| {
+                if !name.is_empty() && name != clean_name && !search_terms.contains(&name) {
+                    search_terms.push(name);
+                }
+            };
+            if let Some(stem) = resolved.file_stem() {
+                add(stem.to_string_lossy().into_owned());
+            }
+            for key in [
+                ns_string!("CFBundleName"),
+                ns_string!("CFBundleDisplayName"),
+            ] {
+                if let Some(value) = info.as_ref().and_then(|i| i.objectForKey(key))
+                    && let Some(name) = value.downcast_ref::<NSString>()
+                {
+                    add(name.to_string());
+                }
+                if objc2::available!(macos = 15.4)
+                    && let Some(bundle) = &bundle
+                {
+                    let english = bundle.localizedStringForKey_value_table_localizations(
+                        key,
+                        None,
+                        Some(ns_string!("InfoPlist")),
+                        &NSArray::from_slice(&[ns_string!("en")]),
+                    );
+                    if &*english != key {
+                        add(english.to_string());
+                    }
+                }
+            }
+
             Some(AppEntry {
                 id: bundle_id,
                 name: clean_name,
@@ -115,6 +148,7 @@ impl MacOsBackend {
                 icon_hint: None,
                 exec_args: Vec::new(),
                 is_terminal: false,
+                search_terms,
                 aumid: None,
                 mtime_ns,
             })
@@ -689,6 +723,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bundle_name_is_searchable_alongside_filename() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Demo.app");
+        fs::create_dir_all(app.join("Contents")).unwrap();
+        fs::write(
+            app.join("Contents/Info.plist"),
+            "<plist><dict><key>CFBundleName</key><string>Example</string></dict></plist>",
+        )
+        .unwrap();
+        let entry = MacOsBackend::make_app_entry(&app).unwrap();
+        assert!(entry.search_terms.iter().any(|name| name == "Example"));
+    }
+
+    #[test]
     fn macos_extracts_real_system_app_icon_without_objc_type_mismatch() {
         let backend = MacOsBackend::new();
         let candidates = [
@@ -706,6 +754,7 @@ mod tests {
             icon_hint: None,
             exec_args: Vec::new(),
             is_terminal: false,
+            search_terms: Vec::new(),
             aumid: None,
             mtime_ns: 1,
         };

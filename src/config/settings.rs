@@ -218,6 +218,9 @@ pub struct VitaSettings {
     pub fuzzy_search_enabled: bool,
     pub search_include_folders: bool,
     pub search_match_folder_names: bool,
+    pub search_match_metadata: bool,
+    /// App ID to user-defined search names.
+    pub search_aliases: BTreeMap<String, Vec<String>>,
 
     // Layout
     pub grid_pattern: GridPattern,
@@ -325,6 +328,8 @@ impl Default for VitaSettings {
             fuzzy_search_enabled: true,
             search_include_folders: true,
             search_match_folder_names: true,
+            search_match_metadata: false,
+            search_aliases: BTreeMap::new(),
 
             grid_pattern: GridPattern::Vita22,
             custom_grid_rows: 5,
@@ -685,6 +690,7 @@ impl VitaSettings {
             language: self.language,
             developer_mode_enabled: preserve_developer_mode && self.developer_mode_enabled,
             hidden_apps: std::mem::take(&mut self.hidden_apps),
+            search_aliases: std::mem::take(&mut self.search_aliases),
             ..Self::default()
         };
     }
@@ -700,9 +706,11 @@ impl VitaSettings {
             hotkeys: self.hotkeys,
             watch_app_folders: self.watch_app_folders,
             hidden_apps: std::mem::take(&mut self.hidden_apps),
+            search_aliases: std::mem::take(&mut self.search_aliases),
             fuzzy_search_enabled: self.fuzzy_search_enabled,
             search_include_folders: self.search_include_folders,
             search_match_folder_names: self.search_match_folder_names,
+            search_match_metadata: self.search_match_metadata,
             wave_theme_id: std::mem::take(&mut self.wave_theme_id),
             grid_pattern: self.grid_pattern,
             custom_grid_rows: self.custom_grid_rows,

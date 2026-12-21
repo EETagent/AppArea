@@ -862,6 +862,7 @@ mod tests {
                 icon_hint: None,
                 exec_args: Vec::new(),
                 is_terminal: false,
+                search_terms: Vec::new(),
                 aumid: None,
                 mtime_ns: 1,
             })

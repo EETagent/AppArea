@@ -35,6 +35,9 @@ pub struct AppEntry {
     pub id: String,
     /// Localized display name shown beneath the orb.
     pub name: String,
+    /// Alternate names and keywords from the platform scanner.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub search_terms: Vec<String>,
     /// Canonical launch target (`.app` path, `.desktop` path, `.lnk` or exe path).
     pub exec_path: String,
     /// Optional explicit icon name or path (Linux XDG icon name, Windows resource path).
@@ -509,6 +512,7 @@ mod tests {
             icon_hint: None,
             exec_args: Vec::new(),
             is_terminal: false,
+            search_terms: Vec::new(),
             aumid: None,
             mtime_ns: 1,
         }

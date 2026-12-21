@@ -56,6 +56,7 @@ mod tests {
             icon_hint: None,
             exec_args: Vec::new(),
             is_terminal: false,
+            search_terms: vec!["Example".to_owned()],
             aumid: None,
             mtime_ns: 42,
         }];

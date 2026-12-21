@@ -92,6 +92,7 @@ impl MockBackend {
                 }),
                 exec_args: Vec::new(),
                 is_terminal: false,
+                search_terms: Vec::new(),
                 aumid: None,
                 mtime_ns: 1_700_000_000_000 + idx as u64,
             })

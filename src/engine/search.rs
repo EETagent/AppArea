@@ -143,7 +143,7 @@ impl SearchState {
         for (item_idx, item) in items.iter().enumerate() {
             match item {
                 GridItem::App(app) => {
-                    if let Some(score) = scratch.score_tokens(&tokens, &app.name) {
+                    if let Some(score) = scratch.score_app(&tokens, app, settings) {
                         scored.push((score + 10_000, item_idx, None));
                     }
                 }
@@ -153,7 +153,7 @@ impl SearchState {
                         .then(|| scratch.score_tokens(&tokens, &folder.name))
                         .flatten();
                     for (member_idx, app) in folder.apps.iter().enumerate() {
-                        let app_score = scratch.score_tokens(&tokens, &app.name);
+                        let app_score = scratch.score_app(&tokens, app, settings);
                         let combined = match (app_score, folder_score) {
                             (Some(a), Some(f)) => Some(a + 10_000 + (f / 8).max(0)),
                             (Some(a), None) => Some(a + 10_000),
@@ -418,6 +418,25 @@ struct FuzzyScratch {
 }
 
 impl FuzzyScratch {
+    fn score_app(
+        &mut self,
+        tokens: &[Vec<char>],
+        app: &AppEntry,
+        settings: &VitaSettings,
+    ) -> Option<i32> {
+        let aliases = settings.search_aliases.get(&app.id).into_iter().flatten();
+        let metadata = if settings.search_match_metadata {
+            app.search_terms.as_slice()
+        } else {
+            &[]
+        };
+        std::iter::once(&app.name)
+            .chain(aliases)
+            .chain(metadata)
+            .filter_map(|name| self.score_tokens(tokens, name))
+            .max()
+    }
+
     fn score_tokens(&mut self, tokens: &[Vec<char>], candidate: &str) -> Option<i32> {
         self.orig.clear();
         self.folded.clear();
@@ -583,6 +602,7 @@ mod tests {
             icon_hint: None,
             exec_args: Vec::new(),
             is_terminal: false,
+            search_terms: Vec::new(),
             aumid: None,
             mtime_ns: 1,
         }
@@ -600,6 +620,43 @@ mod tests {
         let s_multi = fuzzy_score("aff pho", "Affinity Photo").expect("multi-token match");
         assert!(s_camel > 0 && s_multi > 0);
         assert!(fuzzy_score("aff pho", "Affinity Designer").is_none());
+    }
+
+    #[test]
+    fn metadata_and_aliases_match_independently_and_only_once() {
+        let mut app = mk_app("calc", "Kalkulačka");
+        app.search_terms.push("Calculator".into());
+        let items = [GridItem::Folder(FolderEntry {
+            id: "tools".into(),
+            name: "Tools".into(),
+            apps: vec![app],
+        })];
+        let mut settings = VitaSettings::default();
+        let mut search = SearchState {
+            query: "calculator".into(),
+            ..SearchState::default()
+        };
+        search.recompute(&items, &settings);
+        assert_eq!(search.total_matches, 0);
+
+        settings.search_match_metadata = true;
+        search.recompute(&items, &settings);
+        assert_eq!(search.matches[0].app.name, "Kalkulačka");
+
+        settings.search_aliases.insert(
+            "calc".into(),
+            vec!["Calculator".into(), "Quick Math".into()],
+        );
+        search.recompute(&items, &settings);
+        assert_eq!(search.total_matches, 1);
+
+        settings.search_match_metadata = false;
+        search.query = "qui math".into();
+        search.recompute(&items, &settings);
+        assert_eq!(search.matches[0].app.id, "calc");
+        settings.search_include_folders = false;
+        search.recompute(&items, &settings);
+        assert_eq!(search.total_matches, 0);
     }
 
     #[test]

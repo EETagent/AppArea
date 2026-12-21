@@ -169,6 +169,7 @@ impl L10n {
         section_quick_search: "Rychlé vyhledávání", "Quick Search";
         fuzzy_search_enable: "Vyhledávat psaním (fuzzy)", "Type to fuzzy search apps";
         search_include_folders: "Zahrnout aplikace ve složkách", "Include apps inside folders";
+        search_match_metadata: "Hledat i v metadatech aplikací", "Match app metadata";
         search_match_folder_names: "Vyhledávat i podle názvu složky", "Match parent folder names";
         search_no_matches: "Žádné odpovídající aplikace", "No matching apps";
         section_app_library: "Knihovna aplikací", "App Library";
