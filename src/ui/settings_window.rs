@@ -25,7 +25,8 @@ use wgpu::{
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, NamedKey, PhysicalKey};
+use crate::ui::hotkey::ShortcutEditor;
 use winit::window::{Window, WindowAttributes};
 
 use crate::config::i18n::{AppLanguage, L10n, ResolvedLanguage};
@@ -113,6 +114,7 @@ enum RowIconKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsCommand {
+    OpenLoginSettings,
     RescanApps,
     SortAppsAz,
     ResetLayoutOrder,
@@ -357,6 +359,8 @@ struct UiTextCmd {
 
 #[derive(Debug, Default)]
 struct UiInputState {
+    shortcuts: ShortcutEditor,
+    login_failed: bool,
     pointer_pos: Option<[f32; 2]>,
     mouse_down: bool,
     just_pressed_pos: Option<[f32; 2]>,
@@ -1729,12 +1733,25 @@ impl SettingsWindow {
         self.surface.configure(&gpu.device, &self.surface_config);
     }
 
+    pub(crate) fn shortcuts(&mut self) -> &mut ShortcutEditor {
+        &mut self.view.input.shortcuts
+    }
+
+    pub(crate) fn login_failed(&mut self) {
+        self.view.input.login_failed = true;
+        self.window.request_redraw();
+    }
+
     /// Processes `winit` mouse, trackpad, direct touch, and keyboard events in logical points (`pt`).
     pub fn handle_window_event(&mut self, event: &WindowEvent) -> bool {
         let sf = self.window.scale_factor().max(1.0) as f32;
         let width_pt = self.surface_config.width as f32 / sf;
         let picker_open = self.view.active_picker.is_some();
         let input = &mut self.view.input;
+        if matches!(event, WindowEvent::MouseInput { state: ElementState::Pressed, .. }
+            | WindowEvent::Touch(winit::event::Touch { phase: TouchPhase::Started, .. })) {
+            input.shortcuts.recording = None;
+        }
         let picker_left_x = width_pt - PICKER_WIDTH;
         let mut redraw = false;
 
@@ -1858,7 +1875,21 @@ impl SettingsWindow {
                     }
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+            WindowEvent::ModifiersChanged(mods) => input.shortcuts.modifiers = mods.state(),
+            WindowEvent::Focused(false) => {
+                input.shortcuts.recording = None;
+                input.shortcuts.modifiers = winit::keyboard::ModifiersState::empty();
+                redraw = true;
+            }
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. }
+                if event.state == ElementState::Pressed && !event.repeat => {
+                if input.shortcuts.recording.is_some() {
+                    if let PhysicalKey::Code(code) = event.physical_key {
+                        input.shortcuts.press(code);
+                    }
+                    self.window.request_redraw();
+                    return true;
+                }
                 match event.logical_key {
                     Key::Named(NamedKey::Escape) => {
                         input.escape_pressed = true;

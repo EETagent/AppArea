@@ -1,4 +1,5 @@
 pub mod mock;
+pub(crate) mod startup;
 mod watcher;
 
 pub(crate) use watcher::AppWatcher;

@@ -64,6 +64,8 @@ pub struct LaunchOptions {
 /// inside `ControlFlow::Wait` when hidden and wakes instantaneously on any external trigger.
 #[derive(Debug)]
 pub enum UserEvent {
+    HotkeyPressed(u32),
+    LoginSettingsFailed,
     ToggleLauncher,
     OpenSettings {
         floating: bool,
@@ -91,6 +93,7 @@ pub enum UserEvent {
 }
 
 enum IoJob {
+    OpenLoginSettings,
     SaveSettings(Box<VitaSettings>),
     SaveLayout(LayoutState),
     SavePipelineCache {
@@ -231,10 +234,9 @@ impl AppAreaApp {
             let _ = ipc_proxy.send_event(ev);
         });
 
-        // Wire global hotkeys (Option/Alt+Space, F4) directly into EventLoopProxy
         let hk_proxy = proxy.clone();
-        let hotkey_mgr = HotkeyManager::start(move || {
-            let _ = hk_proxy.send_event(UserEvent::ToggleLauncher);
+        let hotkey_mgr = HotkeyManager::start(&settings.hotkeys, move |id| {
+            let _ = hk_proxy.send_event(UserEvent::HotkeyPressed(id));
         });
 
         // Wire system tray / menu bar directly into EventLoopProxy
@@ -635,7 +637,10 @@ impl AppAreaApp {
         let Some(gpu) = &self.gpu else { return };
         let l10n = L10n::new(self.settings.language);
         match SettingsWindow::open(event_loop, gpu, l10n, floating && self.launcher_visible) {
-            Ok(sw) => {
+            Ok(mut sw) => {
+                if let Some(manager) = &self.hotkey_mgr {
+                    sw.shortcuts().active.clone_from(&manager.active);
+                }
                 self.backend
                     .configure_settings_window(&sw.window, sw.floating_above_launcher);
                 self.backend.present_settings_window(&sw.window);
@@ -913,6 +918,17 @@ impl AppAreaApp {
                         .try_send(IoJob::SaveLayout(self.layout_state.clone()));
                     let _ = self.io_tx.try_send(IoJob::ScanApps);
                 }
+                SettingsCommand::OpenLoginSettings => {
+                    if self.launcher_visible {
+                        self.physics.force_hide_immediately();
+                        self.process_engine_events(event_loop);
+                        self.finish_hide_launcher(true);
+                    }
+                    if self.io_tx.try_send(IoJob::OpenLoginSettings).is_err()
+                        && let Some(sw) = &mut self.settings_win {
+                        sw.login_failed();
+                    }
+                }
                 SettingsCommand::OpenAudioFolder => {
                     let _ = self
                         .io_tx
@@ -973,6 +989,22 @@ impl ApplicationHandler<UserEvent> for AppAreaApp {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
+            UserEvent::HotkeyPressed(id) => {
+                if let Some(key) = self.hotkey_mgr.as_ref()
+                    .and_then(|m| m.active.iter().find(|k| k.id() == id)).copied() {
+                    if let Some(sw) = &mut self.settings_win && sw.shortcuts().recording.is_some() {
+                        sw.shortcuts().capture(Some(key));
+                        sw.window.request_redraw();
+                    } else {
+                        self.toggle_launcher(event_loop);
+                    }
+                }
+            }
+            UserEvent::LoginSettingsFailed => {
+                if let Some(sw) = &mut self.settings_win {
+                    sw.login_failed();
+                }
+            }
             UserEvent::ToggleLauncher => self.toggle_launcher(event_loop),
             UserEvent::OpenSettings { floating } => self.open_settings_window(event_loop, floating),
             UserEvent::RescanApps => {
@@ -1083,8 +1115,16 @@ impl ApplicationHandler<UserEvent> for AppAreaApp {
                         return;
                     };
                     let watching = self.settings.watch_app_folders;
+                    let hotkeys = self.settings.hotkeys;
                     let (settings_changed, cmds) = sw.render(gpu, &mut self.settings, &self.themes);
                     if settings_changed {
+                        if hotkeys != self.settings.hotkeys && let Some(manager) = &mut self.hotkey_mgr {
+                            if !manager.sync(&self.settings.hotkeys, &hotkeys) {
+                                self.settings.hotkeys = hotkeys;
+                                sw.shortcuts().conflict = true;
+                            }
+                            sw.shortcuts().active.clone_from(&manager.active);
+                        }
                         if watching != self.settings.watch_app_folders {
                             let _ = self.io_tx.try_send(IoJob::WatchAppFolders(self.settings.watch_app_folders));
                         }
@@ -1694,6 +1734,11 @@ fn spawn_io_worker(
                     }
                     IoJob::SavePipelineCache { path, bytes } => {
                         let _ = atomic_write_bytes(&path, &bytes);
+                    }
+                    IoJob::OpenLoginSettings => {
+                        if !crate::platform::startup::open() {
+                            let _ = proxy.send_event(UserEvent::LoginSettingsFailed);
+                        }
                     }
                     IoJob::OpenDirectory(dir) => {
                         backend.open_directory_in_file_manager(&dir);

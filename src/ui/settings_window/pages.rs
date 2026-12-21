@@ -600,6 +600,43 @@ impl<'a, 'frame> PageRows<'a, 'frame> {
         self.y += 12.0;
     }
 
+    fn shortcuts(&mut self, s: &mut VitaSettings, l10n: L10n) {
+        self.heading(l10n.global_hotkeys());
+        let editor = &mut self.ui.input.shortcuts;
+        if let Some((slot, key)) = editor.pending.take() {
+            if key.is_some() && key == s.hotkeys[1 - slot] {
+                editor.recording = Some(slot);
+                editor.conflict = true;
+            } else {
+                s.hotkeys[slot] = key;
+            }
+        }
+        for (i, title) in [l10n.primary_hotkey(), l10n.secondary_hotkey()].into_iter().enumerate() {
+            let editor = &self.ui.input.shortcuts;
+            let recording = editor.recording == Some(i);
+            let value = match s.hotkeys[i] {
+                _ if recording => l10n.record_hotkey().to_owned(),
+                None => l10n.status_off().to_owned(),
+                Some(key) if editor.active.contains(&key) => crate::ui::hotkey::label(key),
+                Some(key) => format!("{} · {}", crate::ui::hotkey::label(key), l10n.unavailable_hotkey()),
+            };
+            if self.row(RowIconKind::Grid, title, Some(&value), None, false, recording) {
+                self.ui.input.shortcuts.recording = Some(i);
+                self.ui.input.shortcuts.invalid = false;
+                self.ui.input.shortcuts.conflict = false;
+                self.ui.needs_followup_redraw = true;
+            }
+        }
+        let editor = &self.ui.input.shortcuts;
+        self.heading(if editor.conflict {
+            l10n.hotkey_conflict()
+        } else if editor.recording.is_some() && editor.invalid {
+            l10n.invalid_hotkey()
+        } else {
+            l10n.hotkey_help()
+        });
+    }
+
     pub(super) fn language_system(
         &mut self,
         s: &mut VitaSettings,
@@ -613,6 +650,17 @@ impl<'a, 'frame> PageRows<'a, 'frame> {
             Some(s.language.display_name(l10n.lang)),
             None,
         );
+        self.shortcuts(s, l10n);
+        self.heading(l10n.launch_at_login());
+        let login = if cfg!(target_os = "macos") { l10n.login_items() } else { l10n.login_settings() };
+        if self.action(login) {
+            self.ui.input.login_failed = false;
+            commands.push(SettingsCommand::OpenLoginSettings);
+        }
+        if self.ui.input.login_failed {
+            self.heading(l10n.login_failed());
+        }
+
         self.heading(l10n.section_quick_search());
         let icon = RowIconKind::Developer;
         self.checkbox(

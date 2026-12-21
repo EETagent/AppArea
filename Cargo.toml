@@ -41,7 +41,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Audio, Tray & Global Hotkeys (Settings UI rendered directly on shared wgpu + glyphon — 0 extra deps)
 rodio = { version = "0.23", optional = true }
 tray-icon = "0.28"
-global-hotkey = "0.11"
+global-hotkey = { version = "0.11", features = ["serde"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
