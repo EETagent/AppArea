@@ -22,6 +22,7 @@ use apparea::renderer::exporter::HeadlessExporter;
 struct CliArgs {
     mock_apps: bool,
     toggle: bool,
+    background: bool,
     settings: bool,
     dump_frame: Option<PathBuf>,
     dump_turntable: Option<PathBuf>,
@@ -39,6 +40,7 @@ fn parse_args() -> Result<CliArgs, String> {
         match arg.as_str() {
             "--mock-apps" => cli.mock_apps = true,
             "--toggle" => cli.toggle = true,
+            "--background" => cli.background = true,
             "--settings" => cli.settings = true,
             "--benchmark-cache" => cli.benchmark_cache = true,
             "-h" | "--help" => cli.help = true,
@@ -87,6 +89,7 @@ fn print_help() {
          \n\
          OPTIONS:\n\
          \t--toggle                 Toggle running daemon (< 5ms IPC) or launch & present\n\
+         \t--background             Start silently in the background without opening the grid\n\
          \t--settings               Open Settings standalone (or forward to active daemon)\n\
          \t--mock-apps              Use deterministic 48-app mock backend (headless/CI safe)\n\
          \t--theme <ID>             Override silk wave theme (e.g. classic_blue, sakura_pink, cosmic_gold)\n\
@@ -269,13 +272,16 @@ fn main() -> ExitCode {
     if cli.settings && try_send_ipc_command(IpcCommand::OpenSettings) {
         return ExitCode::SUCCESS;
     }
+    if cli.background && !cli.toggle && try_send_ipc_command(IpcCommand::Ping) {
+        return ExitCode::SUCCESS;
+    }
     if !cli.settings && try_send_ipc_command(IpcCommand::Toggle) {
         return ExitCode::SUCCESS;
     }
 
     let options = LaunchOptions {
         use_mock_apps: cli.mock_apps,
-        show_immediately: cli.toggle || !cli.settings,
+        show_immediately: cli.toggle.then_some(true).or((cli.background || cli.settings).then_some(false)),
         open_settings_immediately: cli.settings,
         theme_override: cli.theme,
     };

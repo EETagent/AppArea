@@ -23,46 +23,30 @@ impl HotkeyManager {
 
     /// Claim replacements first. A rejected edit leaves the previous bindings intact.
     pub fn sync(&mut self, keys: &[Option<HotKey>], previous: &[Option<HotKey>]) -> bool {
-        sync_active(
-            &mut self.active,
-            keys,
-            previous,
-            |key| self.manager.register(key),
-            |key| self.manager.unregister(key),
-        )
-    }
-}
-
-fn sync_active<E: std::fmt::Display>(
-    active: &mut Vec<HotKey>,
-    keys: &[Option<HotKey>],
-    previous: &[Option<HotKey>],
-    mut register: impl FnMut(HotKey) -> Result<(), E>,
-    mut unregister: impl FnMut(HotKey) -> Result<(), E>,
-) -> bool {
-    let mut accepted = true;
-    for &key in keys.iter().flatten() {
-        if !active.contains(&key) {
-            match register(key) {
-                Ok(()) => active.push(key),
-                Err(e) => {
-                    tracing::warn!("Failed to register {key}: {e}");
-                    accepted &= previous.contains(&Some(key));
+        let mut accepted = true;
+        for &key in keys.iter().flatten() {
+            if !self.active.contains(&key) {
+                match self.manager.register(key) {
+                    Ok(()) => self.active.push(key),
+                    Err(e) => {
+                        tracing::warn!("Failed to register {key}: {e}");
+                        accepted &= previous.contains(&Some(key));
+                    }
                 }
             }
         }
+        let keep = if accepted { keys } else { previous };
+        self.active.retain(|key| {
+            if keep.contains(&Some(*key)) {
+                return true;
+            }
+            if let Err(e) = self.manager.unregister(*key) {
+                tracing::warn!("Failed to unregister {key}: {e}");
+            }
+            false
+        });
+        accepted
     }
-    let keep = if accepted { keys } else { previous };
-    active.retain(|key| {
-        if keep.contains(&Some(*key)) {
-            return true;
-        }
-        if let Err(e) = unregister(*key) {
-            tracing::warn!("Failed to unregister {key}: {e}");
-        }
-        false
-    });
-    accepted
 }
 
 /// Both libraries use physical W3C key names. Only accept keys the settings

@@ -161,6 +161,7 @@ impl L10n {
         invalid_hotkey: "Použijte zkratku s modifikátorem nebo funkční klávesu", "Use a modifier with a key, or a function key";
         hotkey_conflict: "Zkratka není dostupná. Zkuste jinou.", "Shortcut unavailable. Try another combination.";
         launch_at_login: "Spuštění při přihlášení", "Launch at Login";
+        start_hidden: "Spustit skrytě na pozadí", "Start hidden in background";
         unavailable_hotkey: "Nedostupná", "Unavailable";
         login_settings: "Otevřít nastavení spuštění při přihlášení", "Open Startup Applications";
         login_items: "Otevřít položky po přihlášení", "Open Login Items";

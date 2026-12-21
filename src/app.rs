@@ -55,7 +55,7 @@ const SETTINGS_SAVE_DEBOUNCE: Duration = Duration::from_millis(250);
 #[derive(Debug, Clone)]
 pub struct LaunchOptions {
     pub use_mock_apps: bool,
-    pub show_immediately: bool,
+    pub show_immediately: Option<bool>,
     pub open_settings_immediately: bool,
     pub theme_override: Option<String>,
 }
@@ -230,6 +230,7 @@ impl AppAreaApp {
                 IpcCommand::Toggle => UserEvent::ToggleLauncher,
                 IpcCommand::OpenSettings => UserEvent::OpenSettings { floating: false },
                 IpcCommand::Quit => UserEvent::Quit,
+                IpcCommand::Ping => return,
             };
             let _ = ipc_proxy.send_event(ev);
         });
@@ -980,8 +981,7 @@ impl ApplicationHandler<UserEvent> for AppAreaApp {
             self.options.open_settings_immediately = false;
             self.open_settings_window(event_loop, false);
         }
-        if self.options.show_immediately {
-            self.options.show_immediately = false;
+        if self.options.show_immediately.replace(false).unwrap_or(!self.settings.start_hidden) {
             self.present_launcher(event_loop);
         }
         self.update_control_flow(event_loop);

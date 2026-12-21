@@ -604,6 +604,7 @@ pub fn try_send_named_pipe_command(cmd: IpcCommand) -> bool {
         IpcCommand::Toggle => b"toggle\n",
         IpcCommand::OpenSettings => b"settings\n",
         IpcCommand::Quit => b"quit\n",
+        IpcCommand::Ping => b"ping\n",
     };
     let mut written = 0_u32;
     // SAFETY: Valid handle and slice buffer for synchronous `WriteFile`.

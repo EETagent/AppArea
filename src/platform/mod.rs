@@ -53,6 +53,7 @@ pub enum IpcCommand {
     Toggle,
     OpenSettings,
     Quit,
+    Ping,
 }
 
 pub type NativeTouchCallback = Arc<dyn Fn(RawInputEvent) + Send + Sync>;
@@ -287,6 +288,7 @@ pub fn try_send_ipc_command(cmd: IpcCommand) -> bool {
         IpcCommand::Toggle => b"toggle\n",
         IpcCommand::OpenSettings => b"settings\n",
         IpcCommand::Quit => b"quit\n",
+        IpcCommand::Ping => b"ping\n",
     };
     stream.write_all(msg).is_ok()
 }

@@ -208,6 +208,7 @@ pub struct VitaSettings {
     pub show_menu_bar_icon: bool,
     pub colorful_menu_bar_icon: bool,
     pub show_dock_icon: bool,
+    pub start_hidden: bool,
     pub hotkeys: [Option<HotKey>; 2],
     pub watch_app_folders: bool,
     /// Stable app ID to last known display name.
@@ -313,6 +314,7 @@ impl Default for VitaSettings {
             show_menu_bar_icon: true,
             colorful_menu_bar_icon: false,
             show_dock_icon: true,
+            start_hidden: false,
             hotkeys: [
                 Some(HotKey::new(Some(Modifiers::ALT), Code::Space)),
                 Some(HotKey::new(None, Code::F4)),
@@ -694,6 +696,7 @@ impl VitaSettings {
             show_menu_bar_icon: self.show_menu_bar_icon,
             colorful_menu_bar_icon: self.colorful_menu_bar_icon,
             show_dock_icon: self.show_dock_icon,
+            start_hidden: self.start_hidden,
             hotkeys: self.hotkeys,
             watch_app_folders: self.watch_app_folders,
             hidden_apps: std::mem::take(&mut self.hidden_apps),

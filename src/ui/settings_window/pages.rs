@@ -652,6 +652,7 @@ impl<'a, 'frame> PageRows<'a, 'frame> {
         );
         self.shortcuts(s, l10n);
         self.heading(l10n.launch_at_login());
+        self.checkbox(RowIconKind::Developer, l10n.start_hidden(), &mut s.start_hidden);
         let login = if cfg!(target_os = "macos") { l10n.login_items() } else { l10n.login_settings() };
         if self.action(login) {
             self.ui.input.login_failed = false;
