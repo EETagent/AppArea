@@ -7,6 +7,7 @@ use crate::engine::animation::{
     LaunchAnimationPhase, LaunchAnimationState, smootherstep, solve_c1_settle_target,
 };
 use crate::engine::layout::{EditChromeMetrics, FolderViewMetrics, Point2, Size2, VitaGridMetrics};
+use crate::engine::search::SearchViewMetrics;
 
 const MAX_FRAME_DT: f64 = 0.033;
 const MAX_SUBSTEP_DT: f64 = 1.0 / 240.0;
@@ -80,6 +81,7 @@ impl VitaPhysicsEngine {
                 self.launch_state = None;
                 self.launching_app = None;
                 self.open_folder = None;
+                self.search.clear_immediate();
                 self.edit_mode = false;
                 self.edit_mode_alpha = 0.0;
                 self.context_menu = None;
@@ -114,6 +116,7 @@ impl VitaPhysicsEngine {
             }
             self.step_home(dt, &metrics, &chrome, settings, dismiss_duration);
             self.step_folder(dt, &folder, settings);
+            self.step_search(dt, &metrics, settings);
         }
     }
 
@@ -131,6 +134,25 @@ impl VitaPhysicsEngine {
             self.edge_flip_cooldown -= dt;
         }
 
+        // Crisp linear envelope for Quick Fuzzy Search (eased via smoothstep in frame.rs, zero long tail)
+        let search_rate = if self.search.active && !self.is_dismissing {
+            6.2
+        } else {
+            -6.8
+        };
+        self.search.progress = (self.search.progress + search_rate * dt).clamp(0.0, 1.0);
+        if !self.search.is_visible() {
+            if !self.search.matches.is_empty() || !self.search.query.is_empty() {
+                self.search.clear_immediate();
+            }
+            if self.pending_rescan.is_some() {
+                self.flush_pending_rescan_if_idle();
+            }
+        }
+        if self.search.active {
+            self.search.caret_blink_elapsed += dt;
+        }
+
         // Smooth Edit Mode chrome fade
         let target_edit = if self.edit_mode && !self.is_dismissing && self.launch_state.is_none() {
             1.0_f32
@@ -143,7 +165,11 @@ impl VitaPhysicsEngine {
         }
 
         // Smooth crystal halo around any locked folder or app merge target
-        let merge_goal = if self.merge_target_id.is_some() { 1.0 } else { 0.0 };
+        let merge_goal = if self.merge_target_id.is_some() {
+            1.0
+        } else {
+            0.0
+        };
         self.merge_preview_progress +=
             (merge_goal - self.merge_preview_progress) * (dt * 16.0).min(1.0);
         if let Some(tid) = self.merge_target_id.as_deref()
@@ -538,6 +564,10 @@ impl VitaPhysicsEngine {
         settings: &VitaSettings,
         dismiss_duration: f64,
     ) {
+        // Skip hidden home-grid springs at 240Hz once search has fully faded in.
+        if self.search.active && self.search.progress >= 0.999 {
+            return;
+        }
         let viewport = metrics.viewport_size;
         let enter_k = settings.enter_spring_stiffness;
         let enter_damp = settings.enter_overshoot_damping;
@@ -578,8 +608,18 @@ impl VitaPhysicsEngine {
         let center_pt = [metrics.center_x, metrics.center_y];
         let edit_a = f64::from(self.edit_mode_alpha);
 
+        let search_active = self.search.active;
         for (idx, item) in self.items.iter().enumerate() {
             let item_id = item.id();
+            if search_active
+                && self
+                    .search
+                    .visible_matches()
+                    .iter()
+                    .any(|m| m.app.id == item_id)
+            {
+                continue;
+            }
             let geom = metrics.geometry(idx);
             let page_delta = geom.page as f64 - self.scroll_offset;
             let page_pitch = metrics.page_pitch()
@@ -1074,6 +1114,164 @@ impl VitaPhysicsEngine {
             let s_acc = (target_scale - body.scale) * sk - body.scale_vel * sc;
             body.scale_vel += s_acc * dt;
             body.scale = (body.scale + body.scale_vel * dt).max(0.05);
+            body.hover_glow += (target_hover_glow - body.hover_glow) * (dt * 13.0).min(1.0);
+        }
+    }
+
+    fn step_search(&mut self, dt: f64, metrics: &VitaGridMetrics, settings: &VitaSettings) {
+        if self.is_dismissing || self.launch_state.is_some() {
+            return;
+        }
+        if !self.search.active {
+            // While search fades out, gently tuck exiting folder-member apps back toward their parent orb.
+            if self.search.progress > 0.002 {
+                let k = 280.0_f64;
+                let c = 2.0 * k.sqrt() * 0.82;
+                for i in 0..self.search.matches.len() {
+                    let Some(fid) = self.search.matches[i].folder_id.as_deref() else {
+                        continue;
+                    };
+                    let origin = self
+                        .bodies
+                        .get(fid)
+                        .filter(|b| b.initialized)
+                        .map(|b| b.pos);
+                    let app_id = self.search.matches[i].app.id.as_str();
+                    if let (Some(target), Some(body)) = (origin, self.bodies.get_mut(app_id)) {
+                        body.follow(target, k, c, dt);
+                        body.scale += (0.35 - body.scale) * (dt * 10.0).min(1.0);
+                    }
+                }
+            }
+            return;
+        }
+        let sm = SearchViewMetrics::new(metrics.viewport_size, metrics);
+        let vis_len = self.search.visible_matches().len();
+        if vis_len == 0 {
+            return;
+        }
+        let ang_k = 148.0_f64;
+        let ang_c = 2.0 * ang_k.sqrt() * settings.wobble_damping.clamp(0.10, 0.90);
+        let gyro_strength = settings.gyro_parallax_strength;
+        let ambient_amp = settings.ambient_float_amount * 3.8;
+        let hover_strength = settings.hover_magnetic_strength;
+        let hover_wobble = settings.hover_wobble_strength;
+        let ripple_push_strength = settings.neighbor_ripple_push;
+        let tilt_strength = settings.tilt_angle_strength;
+        let jelly_strength = settings.jelly_squash_strength;
+        let active_src = self
+            .hovered_app_id
+            .as_deref()
+            .filter(|_| self.hover_enabled)
+            .and_then(|id| self.bodies.get(id).map(|b| (id, b.pos)));
+
+        for slot in 0..vis_len {
+            let app_id = self.search.matches[slot].app.id.as_str();
+            let (_, _, slot_pos) = sm.slot_position(slot, vis_len, metrics);
+            let base_target = [
+                slot_pos.x - self.gyro_smooth[0] * 10.0 * gyro_strength,
+                slot_pos.y - self.gyro_smooth[1] * 7.5 * gyro_strength,
+            ];
+            let Some(body) = self.bodies.get_mut(app_id) else {
+                continue;
+            };
+            if !body.initialized {
+                body.pos = base_target;
+                body.vel = [0.0, 0.0];
+                body.prev_vel = [0.0, 0.0];
+                body.scale = 1.0;
+                body.scale_vel = 0.0;
+                body.enter_alpha = 1.0;
+                body.initialized = true;
+            }
+
+            let t_phase = self.elapsed_time + body.phase_offset;
+            let float_x =
+                ((t_phase * 1.18).sin() * 0.68 + (t_phase * 0.63 + 1.4).sin() * 0.32) * ambient_amp;
+            let float_y = ((t_phase * 0.96 + 0.5).cos() * 0.70 + (t_phase * 1.52).sin() * 0.30)
+                * ambient_amp
+                * 1.18;
+            let breath_scale = 1.0 + (t_phase * 1.35).sin() * 0.015 * settings.ambient_float_amount;
+            let mut hover_offset = [0.0, 0.0];
+            let mut target_scale = breath_scale;
+            let mut target_rot_x =
+                (t_phase * 0.92 + 0.4).sin() * 0.036 * settings.ambient_float_amount
+                    - self.gyro_smooth[1] * 0.08 * gyro_strength;
+            let mut target_rot_y =
+                (t_phase * 0.78 + 1.1).cos() * 0.036 * settings.ambient_float_amount
+                    + self.gyro_smooth[0] * 0.10 * gyro_strength;
+            let mut target_hover_glow = 0.0;
+
+            if self.pressed_app_id.as_deref() == Some(app_id) {
+                target_scale = if self.hover_enabled { 1.10 } else { 0.94 };
+                target_hover_glow = 0.95;
+            } else if self.hover_enabled
+                && let Some(ptr) = self.pointer_location
+            {
+                let (dx, dy) = (ptr.x - base_target[0], ptr.y - base_target[1]);
+                let dist = dx.hypot(dy);
+                let influence_r = metrics.bubble_radius * 2.45;
+                if dist < influence_r && dist > 0.001 {
+                    let w = (1.0 - dist / influence_r).powf(1.85) * hover_strength;
+                    hover_offset = [dx * 0.075 * w, dy * 0.075 * w];
+                    let inv_r = 1.0 / metrics.bubble_radius.max(1.0);
+                    if self.hovered_app_id.as_deref() == Some(app_id)
+                        || dist < metrics.bubble_radius * 1.14
+                    {
+                        target_scale = breath_scale * (1.0 + 0.085 * hover_strength);
+                        target_hover_glow = 1.0;
+                        target_rot_y += (dx * inv_r).clamp(-1.0, 1.0) * 0.28 * hover_wobble;
+                        target_rot_x -= (dy * inv_r).clamp(-1.0, 1.0) * 0.28 * hover_wobble;
+                    } else {
+                        target_hover_glow = w * 0.24;
+                    }
+                }
+            }
+
+            let mut neighbor_push = [0.0, 0.0];
+            if let Some((src_id, src_pos)) = active_src
+                && src_id != app_id
+                && ripple_push_strength > 0.01
+            {
+                let away = [base_target[0] - src_pos[0], base_target[1] - src_pos[1]];
+                let dist = away[0].hypot(away[1]);
+                let push_r = metrics.col_pitch * 1.45;
+                if dist > 1.0 && dist < push_r {
+                    let falloff = (1.0 - dist / push_r).powi(2);
+                    let mag = 10.0 * falloff * ripple_push_strength;
+                    neighbor_push = [(away[0] / dist) * mag, (away[1] / dist) * mag];
+                }
+            }
+
+            let target = [
+                base_target[0] + float_x + hover_offset[0] + neighbor_push[0],
+                base_target[1] + float_y + hover_offset[1] + neighbor_push[1],
+            ];
+            let k = settings.bubble_follow_stiffness.max(210.0);
+            let c = 2.0 * k.sqrt() * settings.bubble_follow_damping.max(0.72);
+            let lin_acc = body.follow(target, k, c, dt);
+            let motion_x = ((body.vel[1] * 0.000_085 + lin_acc[1] * 0.000_001_8) * tilt_strength)
+                .clamp(-0.42, 0.42);
+            let motion_y = ((body.vel[0] * 0.000_110 + lin_acc[0] * 0.000_002_2) * tilt_strength)
+                .clamp(-0.42, 0.42);
+            body.tilt(
+                [target_rot_x + motion_x, target_rot_y + motion_y],
+                ang_k,
+                ang_c,
+                0.65,
+                dt,
+            );
+            body.rot_z *= (1.0 - dt * 10.0).max(0.0);
+            let stretch = ((body.vel[1].abs() * 0.000_095 - body.vel[0].abs() * 0.000_075)
+                .clamp(-0.14, 0.16))
+                * jelly_strength;
+            body.squash_toward(stretch, dt);
+            let sk = 290.0_f64;
+            let s_acc =
+                (target_scale - body.scale) * sk - body.scale_vel * (2.0 * sk.sqrt() * 0.68);
+            body.scale_vel += s_acc * dt;
+            body.scale = (body.scale + body.scale_vel * dt).max(0.05);
+            body.enter_alpha = 1.0;
             body.hover_glow += (target_hover_glow - body.hover_glow) * (dt * 13.0).min(1.0);
         }
     }

@@ -4,6 +4,7 @@ use crate::config::settings::VitaSettings;
 use crate::engine::folder::TitleEditKey;
 use crate::engine::layout::{FocusDir, Point2, Size2};
 use crate::engine::physics::{TouchPressTarget, VitaPhysicsEngine};
+use crate::engine::search::SearchKey;
 
 /// Logical-point travel threshold separating tap/long-press from direct 1-finger pan/scroll.
 pub const TOUCH_SLOP_PT: f64 = 8.0;
@@ -134,6 +135,7 @@ pub enum RawInputEvent {
         cmd_or_ctrl: bool,
     },
     TitleEdit(TitleEditKey),
+    SearchInput(SearchKey),
     Tick {
         time_secs: f64,
     },
@@ -375,7 +377,11 @@ impl InputRouter {
                     && !engine.edit_mode
                 {
                     engine.spawn_ripple(pos, 8.0, 120.0, 0.42, 0.62);
-                    engine.begin_dismiss();
+                    if engine.is_searching() {
+                        engine.exit_search();
+                    } else {
+                        engine.begin_dismiss();
+                    }
                 }
             }
 
@@ -525,7 +531,11 @@ impl InputRouter {
                                 && !engine.edit_mode
                             {
                                 engine.spawn_ripple(pos, 8.0, 120.0, 0.42, 0.62);
-                                engine.begin_dismiss();
+                                if engine.is_searching() {
+                                    engine.exit_search();
+                                } else {
+                                    engine.begin_dismiss();
+                                }
                             }
                         }
                         Some(PrimaryTouchMode::Scrolling { .. }) => {
@@ -580,7 +590,11 @@ impl InputRouter {
                     TouchPressTarget::Background => {
                         if !engine.is_folder_open() && !engine.edit_mode {
                             engine.spawn_ripple(pos, 8.0, 120.0, 0.42, 0.62);
-                            engine.begin_dismiss();
+                            if engine.is_searching() {
+                                engine.exit_search();
+                            } else {
+                                engine.begin_dismiss();
+                            }
                         }
                     }
                 }
@@ -603,7 +617,7 @@ impl InputRouter {
                             let _ = engine.begin_touch_drag_lift(&app_id, pos, viewport, settings);
                             self.native_pan_dragging_bubble = true;
                             self.native_pan_start = Some(pos);
-                        } else {
+                        } else if !engine.is_searching() {
                             engine.spawn_ripple(pos, 10.0, 95.0, 0.45, 0.72);
                             engine.toggle_edit_mode();
                         }
@@ -709,6 +723,12 @@ impl InputRouter {
                 let _ = engine.handle_title_edit_key(edit_key);
             }
 
+            // ---- Quick Fuzzy Search Typing ----
+            RawInputEvent::SearchInput(search_key) => {
+                self.modality = InputModality::Keyboard;
+                let _ = engine.handle_search_key(search_key, viewport, settings);
+            }
+
             // ---- Keyboard Navigation ----
             RawInputEvent::KeyPressed { key, cmd_or_ctrl } => {
                 self.modality = InputModality::Keyboard;
@@ -738,7 +758,7 @@ impl InputRouter {
 
                 match key {
                     NavKey::Escape => engine.handle_escape_or_back(),
-                    NavKey::KeyE => engine.toggle_edit_mode(),
+                    NavKey::KeyE if !settings.fuzzy_search_enabled => engine.toggle_edit_mode(),
                     NavKey::Left => engine.move_keyboard_focus(FocusDir::Left, viewport, settings),
                     NavKey::Right => {
                         engine.move_keyboard_focus(FocusDir::Right, viewport, settings);
@@ -758,7 +778,7 @@ impl InputRouter {
                             engine.step_page(1, viewport, settings);
                         }
                     }
-                    NavKey::Comma | NavKey::KeyR | NavKey::KeyQ => {}
+                    NavKey::KeyE | NavKey::Comma | NavKey::KeyR | NavKey::KeyQ => {}
                 }
             }
 
@@ -770,6 +790,7 @@ impl InputRouter {
                     && !self.mouse_down_hit_interactive
                     && !self.mouse_bg_scrolling
                     && !self.mouse_bg_long_press_triggered
+                    && !engine.is_searching()
                     && time_secs - start_time >= TOUCH_BG_LONG_PRESS_SECS
                 {
                     let cur_pos = self.mouse_last_pos.unwrap_or(start_pos);
@@ -1155,5 +1176,80 @@ mod tests {
         );
         assert_eq!(engine.current_page, 0);
         assert!(!engine.is_dismissing);
+    }
+
+    #[test]
+    fn search_input_empty_click_and_edit_shortcut_rules() {
+        let (mut router, mut engine, vp, mut settings) = setup();
+
+        // Bare E does NOT toggle Edit Mode while fuzzy search is enabled; Cmd/Ctrl+E still does
+        router.handle_event(
+            RawInputEvent::KeyPressed {
+                key: NavKey::KeyE,
+                cmd_or_ctrl: false,
+            },
+            &mut engine,
+            vp,
+            &settings,
+        );
+        assert!(!engine.edit_mode);
+
+        router.handle_event(
+            RawInputEvent::KeyPressed {
+                key: NavKey::KeyE,
+                cmd_or_ctrl: true,
+            },
+            &mut engine,
+            vp,
+            &settings,
+        );
+        assert!(engine.edit_mode);
+        engine.set_edit_mode(false);
+
+        // Typing enters search; clicking empty space exits search without dismissing launcher
+        router.handle_event(
+            RawInputEvent::SearchInput(SearchKey::Char('a')),
+            &mut engine,
+            vp,
+            &settings,
+        );
+        assert!(engine.is_searching());
+
+        let empty = Point2::new(30.0, 30.0);
+        router.handle_event(
+            RawInputEvent::PointerDown {
+                pos: empty,
+                button: PointerButton::Primary,
+                time_secs: 1.0,
+            },
+            &mut engine,
+            vp,
+            &settings,
+        );
+        router.handle_event(
+            RawInputEvent::PointerUp {
+                pos: empty,
+                button: PointerButton::Primary,
+                time_secs: 1.05,
+            },
+            &mut engine,
+            vp,
+            &settings,
+        );
+        assert!(!engine.is_searching());
+        assert!(!engine.is_dismissing);
+
+        // When fuzzy search is disabled, bare E restores Edit Mode shortcut
+        settings.fuzzy_search_enabled = false;
+        router.handle_event(
+            RawInputEvent::KeyPressed {
+                key: NavKey::KeyE,
+                cmd_or_ctrl: false,
+            },
+            &mut engine,
+            vp,
+            &settings,
+        );
+        assert!(engine.edit_mode);
     }
 }

@@ -11,6 +11,7 @@ use crate::engine::folder::{ContextMenuAction, ContextMenuState, OpenFolderState
 use crate::engine::layout::{
     EditChromeMetrics, FocusDir, FolderViewMetrics, Point2, Size2, VitaGridMetrics,
 };
+use crate::engine::search::{SearchKey, SearchState, SearchViewMetrics};
 
 const TOUCH_LIFT_VISUAL_OFFSET_Y: f64 = -12.0; // +12pt upward so finger does not obscure drop slot
 
@@ -154,6 +155,7 @@ pub struct VitaPhysicsEngine {
 
     // Folder & PS Vita Edit Mode state
     pub open_folder: Option<OpenFolderState>,
+    pub search: SearchState,
     pub edit_mode: bool,
     pub edit_mode_alpha: f32,
     pub context_menu: Option<ContextMenuState>,
@@ -234,6 +236,7 @@ impl VitaPhysicsEngine {
             pending_dismiss_finish_frames: 0,
             dismissed_via_launch: false,
             open_folder: None,
+            search: SearchState::default(),
             edit_mode: false,
             edit_mode_alpha: 0.0,
             context_menu: None,
@@ -304,10 +307,27 @@ impl VitaPhysicsEngine {
     }
 
     #[must_use]
+    pub fn is_searching(&self) -> bool {
+        self.search.active
+    }
+
+    #[must_use]
+    pub fn can_start_search(&self, settings: &VitaSettings) -> bool {
+        settings.fuzzy_search_enabled
+            && !self.is_hidden
+            && !self.is_dismissing
+            && self.launch_state.is_none()
+            && !self.is_folder_open()
+            && !self.edit_mode
+            && self.context_menu.is_none()
+    }
+
+    #[must_use]
     pub fn is_busy_for_rescan(&self) -> bool {
         self.dragging_app_id.is_some()
             || self.launch_state.is_some()
             || self.is_editing_folder_title()
+            || self.search.is_visible()
     }
 
     /// Commits a reconciled folder-aware grid immediately if idle, or defers until drag/launch/rename completes.
@@ -541,10 +561,172 @@ impl VitaPhysicsEngine {
     }
 
     pub fn toggle_edit_mode(&mut self) {
-        if self.launch_state.is_some() || self.is_dismissing {
+        if self.launch_state.is_some() || self.is_dismissing || self.is_searching() {
             return;
         }
         self.set_edit_mode(!self.edit_mode);
+    }
+
+    // ---- Quick Fuzzy Search (Documented Non-1:1 Extension) ----
+
+    pub fn handle_search_key(
+        &mut self,
+        key: SearchKey,
+        viewport: Size2,
+        settings: &VitaSettings,
+    ) -> bool {
+        if self.launch_state.is_some() || self.is_dismissing {
+            return false;
+        }
+        let was_active = self.search.active;
+        if !was_active && !self.can_start_search(settings) {
+            return false;
+        }
+        match key {
+            SearchKey::Char(ch) => {
+                if !self.search.push_char(ch) {
+                    return false;
+                }
+            }
+            SearchKey::Backspace => {
+                if !was_active {
+                    return false;
+                }
+                if !self.search.backspace() {
+                    self.hovered_app_id = None;
+                    self.pressed_app_id = None;
+                    self.events.push(EngineEvent::Sound(SoundCue::HoverTick));
+                    return true;
+                }
+            }
+            SearchKey::ClearAll => {
+                if !was_active {
+                    return false;
+                }
+                self.exit_search();
+                return true;
+            }
+        }
+        self.refresh_search_matches(viewport, settings, !was_active);
+        self.events.push(EngineEvent::Sound(SoundCue::HoverTick));
+        true
+    }
+
+    pub fn exit_search(&mut self) {
+        if self.search.active {
+            self.search.exit();
+            self.hovered_app_id = None;
+            self.pressed_app_id = None;
+            self.events.push(EngineEvent::Sound(SoundCue::CancelWait));
+        }
+    }
+
+    pub fn sync_search_settings(&mut self, viewport: Size2, settings: &VitaSettings) {
+        if !settings.fuzzy_search_enabled {
+            self.search.clear_immediate();
+        } else if self.search.active {
+            self.refresh_search_matches(viewport, settings, false);
+        }
+    }
+
+    /// Snaps fuzzy search fully open immediately (for deterministic offscreen exports & tests).
+    pub fn snap_search_open(&mut self, query: &str, viewport: Size2, settings: &VitaSettings) {
+        self.search.clear_immediate();
+        self.search.active = true;
+        self.search.progress = 1.0;
+        query.clone_into(&mut self.search.query);
+        self.search.recompute(&self.items, settings);
+        let metrics = VitaGridMetrics::new(viewport, settings);
+        let sm = SearchViewMetrics::new(viewport, &metrics);
+        let visible = self.search.visible_matches().to_vec();
+        let vis_len = visible.len();
+        for (slot, m) in visible.iter().enumerate() {
+            let (_, _, pos) = sm.slot_position(slot, vis_len, &metrics);
+            let body = self
+                .bodies
+                .entry(m.app.id.clone())
+                .or_insert_with(|| Self::make_fresh_body(slot + 200));
+            body.pos = [pos.x, pos.y];
+            body.vel = [0.0, 0.0];
+            body.prev_vel = [0.0, 0.0];
+            body.scale = 1.0;
+            body.scale_vel = 0.0;
+            body.squash = 0.0;
+            body.squash_vel = 0.0;
+            body.hover_glow = 0.0;
+            body.rot_x = 0.0;
+            body.rot_y = 0.0;
+            body.rot_z = 0.0;
+            body.enter_alpha = 1.0;
+            body.dismiss_alpha = 1.0;
+            body.initialized = true;
+        }
+    }
+
+    fn refresh_search_matches(
+        &mut self,
+        viewport: Size2,
+        settings: &VitaSettings,
+        just_entered: bool,
+    ) {
+        let metrics = VitaGridMetrics::new(viewport, settings);
+        let prev_visible: HashSet<String> = if just_entered {
+            self.hovered_app_id = None;
+            self.pressed_app_id = None;
+            self.focused_index = None;
+            self.context_menu = None;
+            self.is_actively_scrolling = false;
+            self.scroll_velocity = 0.0;
+            HashSet::new()
+        } else {
+            self.search
+                .visible_matches()
+                .iter()
+                .map(|m| m.app.id.clone())
+                .collect()
+        };
+
+        self.search.recompute(&self.items, settings);
+        let sm = SearchViewMetrics::new(viewport, &metrics);
+        let visible = self.search.visible_matches();
+        let vis_len = visible.len();
+
+        for (slot, m) in visible.iter().enumerate() {
+            if prev_visible.contains(&m.app.id) {
+                continue;
+            }
+            let (_, _, target_pos) = sm.slot_position(slot, vis_len, &metrics);
+            let folder_origin = m.folder_id.as_deref().and_then(|fid| {
+                self.bodies
+                    .get(fid)
+                    .filter(|b| b.initialized)
+                    .map(|b| Point2::new(b.pos[0], b.pos[1]))
+            });
+            let body = self
+                .bodies
+                .entry(m.app.id.clone())
+                .or_insert_with(|| Self::make_fresh_body(slot + 200));
+            let offscreen = !body.initialized
+                || body.pos[1] < -metrics.bubble_radius * 2.0
+                || body.pos[1] > viewport.height + metrics.bubble_radius * 2.0;
+            if let Some(origin) = folder_origin {
+                body.pos = [origin.x, origin.y];
+                body.vel = [0.0, 0.0];
+                body.prev_vel = [0.0, 0.0];
+                body.scale = 0.32;
+                body.scale_vel = 2.6;
+                body.enter_alpha = 1.0;
+                body.initialized = true;
+            } else if offscreen || m.folder_id.is_some() {
+                body.pos = [target_pos.x, target_pos.y + 22.0];
+                body.vel = [0.0, 0.0];
+                body.prev_vel = [0.0, 0.0];
+                body.scale = 0.56;
+                body.scale_vel = 2.4;
+                body.enter_alpha = 1.0;
+                body.initialized = true;
+            }
+        }
     }
 
     /// Snaps Edit Mode active immediately (for deterministic offscreen verification & tests).
@@ -1056,7 +1238,10 @@ impl VitaPhysicsEngine {
         true
     }
 
-    fn accepting_folders_excluding(&self, exclude_folder_id: Option<&str>) -> Vec<(String, String)> {
+    fn accepting_folders_excluding(
+        &self,
+        exclude_folder_id: Option<&str>,
+    ) -> Vec<(String, String)> {
         self.items
             .iter()
             .filter_map(GridItem::as_folder)
@@ -1318,6 +1503,10 @@ impl VitaPhysicsEngine {
             self.events.push(EngineEvent::Sound(SoundCue::CancelWait));
             return;
         }
+        if self.is_searching() {
+            self.exit_search();
+            return;
+        }
         if self.is_folder_open() {
             self.close_open_folder();
             return;
@@ -1339,6 +1528,9 @@ impl VitaPhysicsEngine {
     ) -> bool {
         if self.launch_state.is_some() || self.is_dismissing {
             return true;
+        }
+        if self.is_searching() {
+            return false;
         }
         self.commit_folder_title_edit();
 
@@ -1392,6 +1584,7 @@ impl VitaPhysicsEngine {
         self.launch_state = None;
         self.launching_app = None;
         self.open_folder = None;
+        self.search.clear_immediate();
         self.edit_mode = false;
         self.edit_mode_alpha = 0.0;
         self.context_menu = None;
@@ -1485,6 +1678,7 @@ impl VitaPhysicsEngine {
         self.launch_state = None;
         self.launching_app = None;
         self.open_folder = None;
+        self.search.clear_immediate();
         self.edit_mode = false;
         self.edit_mode_alpha = 0.0;
         self.context_menu = None;
@@ -1543,6 +1737,7 @@ impl VitaPhysicsEngine {
         self.is_opening = false;
         self.pending_dismiss_finish_frames = 0;
         self.open_folder = None;
+        self.search.clear_immediate();
         self.edit_mode = false;
         self.edit_mode_alpha = 0.0;
         self.context_menu = None;
@@ -1580,6 +1775,7 @@ impl VitaPhysicsEngine {
 
         self.commit_folder_title_edit();
         self.open_folder = None;
+        self.search.clear_immediate();
         self.edit_mode = false;
         self.context_menu = None;
         self.is_opening = false;
@@ -1649,7 +1845,11 @@ impl VitaPhysicsEngine {
     // ---- Scrolling & Paging ----
 
     pub fn jump_to_page(&mut self, page: usize, viewport: Size2, settings: &VitaSettings) {
-        if self.launch_state.is_some() || self.is_dismissing || self.is_folder_open() {
+        if self.launch_state.is_some()
+            || self.is_dismissing
+            || self.is_folder_open()
+            || self.search.is_visible()
+        {
             return;
         }
         let metrics = VitaGridMetrics::new(viewport, settings);
@@ -1670,7 +1870,7 @@ impl VitaPhysicsEngine {
     }
 
     pub fn step_page(&mut self, delta: isize, viewport: Size2, settings: &VitaSettings) {
-        if self.is_folder_open() {
+        if self.is_folder_open() || self.search.is_visible() {
             return;
         }
         let target = if delta < 0 {
@@ -1689,7 +1889,11 @@ impl VitaPhysicsEngine {
         viewport: Size2,
         settings: &VitaSettings,
     ) {
-        if self.launch_state.is_some() || self.is_dismissing || self.is_folder_open() {
+        if self.launch_state.is_some()
+            || self.is_dismissing
+            || self.is_folder_open()
+            || self.search.is_visible()
+        {
             return;
         }
         self.context_menu = None;
@@ -1978,12 +2182,27 @@ impl VitaPhysicsEngine {
 
         let metrics = VitaGridMetrics::new(viewport, settings);
         let chrome = EditChromeMetrics::new(viewport, &metrics);
-        let back_visible = self.is_folder_open() || self.edit_mode;
+        let back_visible = self.is_folder_open() || self.edit_mode || self.is_searching();
         self.back_btn_hovered = back_visible && chrome.hit_test_back_button(point);
         self.theme_btn_hovered =
             self.edit_mode && !self.is_folder_open() && chrome.hit_test_theme_button(point);
         self.new_folder_btn_hovered =
             self.edit_mode && !self.is_folder_open() && chrome.hit_test_new_folder_button(point);
+
+        if self.is_searching() {
+            let sm = SearchViewMetrics::new(viewport, &metrics);
+            self.search.pill_hovered = sm.pill.contains(point);
+            self.search.clear_hovered = sm.hit_test_clear(point);
+            self.hovered_ellipsis_id = None;
+            let hit =
+                if self.search.clear_hovered || self.search.pill_hovered || self.back_btn_hovered {
+                    None
+                } else {
+                    self.hit_test_search_bubble(point, viewport, settings)
+                };
+            self.update_bubble_hover_impulse(point, hit, metrics.bubble_radius, settings);
+            return;
+        }
 
         // Opened folder hover path
         if self.is_folder_open() {
@@ -2126,14 +2345,32 @@ impl VitaPhysicsEngine {
         let chrome = EditChromeMetrics::new(viewport, &metrics);
 
         // 3. Bottom-left PS Vita glossy charcoal Back button
-        if (self.is_folder_open() || self.edit_mode) && chrome.hit_test_back_button(point) {
+        if (self.is_folder_open() || self.edit_mode || self.is_searching())
+            && chrome.hit_test_back_button(point)
+        {
             self.spawn_ripple(chrome.back_btn_center, 10.0, 72.0, 0.42, 0.72);
-            if self.is_folder_open() {
+            if self.is_searching() {
+                self.exit_search();
+            } else if self.is_folder_open() {
                 self.close_open_folder();
             } else {
                 self.set_edit_mode(false);
             }
             return true;
+        }
+
+        // 3b. Active Quick Fuzzy Search pill chrome
+        if self.is_searching() {
+            let sm = SearchViewMetrics::new(viewport, &metrics);
+            if sm.hit_test_clear(point) {
+                self.spawn_ripple(sm.clear_center, 6.0, 44.0, 0.36, 0.72);
+                self.exit_search();
+                return true;
+            }
+            if sm.pill.contains(point) {
+                return true;
+            }
+            return false;
         }
 
         // 4. Inside Opened Folder chrome (title pill + Edit Mode `...` badges + outside-sphere close)
@@ -2198,6 +2435,16 @@ impl VitaPhysicsEngine {
 
         if self.try_consume_chrome_press(point, viewport, settings) {
             return TouchPressTarget::ChromeConsumed;
+        }
+
+        // Active Quick Fuzzy Search single page
+        if self.is_searching() {
+            let metrics = VitaGridMetrics::new(viewport, settings);
+            if let Some((id, center)) = self.hit_test_search_bubble(point, viewport, settings) {
+                self.press_bubble_body(&id, point, center, metrics.bubble_radius, settings, true);
+                return TouchPressTarget::Bubble { app_id: id, center };
+            }
+            return TouchPressTarget::Background;
         }
 
         // Inside opened folder
@@ -2281,7 +2528,7 @@ impl VitaPhysicsEngine {
         viewport: Size2,
         settings: &VitaSettings,
     ) -> bool {
-        if self.launch_state.is_some() || self.is_dismissing {
+        if self.launch_state.is_some() || self.is_dismissing || self.is_searching() {
             return false;
         }
         if !self.bodies.contains_key(app_id) {
@@ -2349,6 +2596,16 @@ impl VitaPhysicsEngine {
 
         if self.try_consume_chrome_press(point, viewport, settings) {
             return true;
+        }
+
+        // Active Quick Fuzzy Search single page
+        if self.is_searching() {
+            let metrics = VitaGridMetrics::new(viewport, settings);
+            if let Some((id, center)) = self.hit_test_search_bubble(point, viewport, settings) {
+                self.press_bubble_body(&id, point, center, metrics.bubble_radius, settings, false);
+                return true;
+            }
+            return false;
         }
 
         // Inside opened folder
@@ -2518,7 +2775,7 @@ impl VitaPhysicsEngine {
         viewport: Size2,
         settings: &VitaSettings,
     ) {
-        if self.launch_state.is_some() || self.is_dismissing {
+        if self.launch_state.is_some() || self.is_dismissing || self.is_searching() {
             return;
         }
         self.pointer_location = Some(point);
@@ -2708,6 +2965,17 @@ impl VitaPhysicsEngine {
 
         // Clean tap/click release -> open folder OR launch app!
         if allow_launch_click && let Some(pressed) = was_pressed_id {
+            if self.is_searching() {
+                if let Some((hit_id, hit_center)) =
+                    self.hit_test_search_bubble(point, viewport, settings)
+                    && hit_id == pressed
+                {
+                    let metrics = VitaGridMetrics::new(viewport, settings);
+                    self.trigger_launch_by_id(&hit_id, hit_center, metrics.bubble_radius, settings);
+                }
+                return;
+            }
+
             if self.is_folder_open() {
                 if !self.edit_mode
                     && let Some((hit_id, hit_center)) =
@@ -2747,6 +3015,22 @@ impl VitaPhysicsEngine {
 
     pub fn move_keyboard_focus(&mut self, dir: FocusDir, viewport: Size2, settings: &VitaSettings) {
         if self.launch_state.is_some() || self.is_dismissing {
+            return;
+        }
+
+        if self.is_searching() {
+            let metrics = VitaGridMetrics::new(viewport, settings);
+            let vis_len = self.search.visible_matches().len();
+            if vis_len == 0 {
+                return;
+            }
+            let sm = SearchViewMetrics::new(viewport, &metrics);
+            let next = match self.search.focused_idx {
+                None => 0,
+                Some(cur) => sm.neighbor_in_direction(cur, dir, vis_len, &metrics),
+            };
+            self.search.focused_idx = Some(next);
+            self.events.push(EngineEvent::Sound(SoundCue::HoverTick));
             return;
         }
 
@@ -2800,6 +3084,21 @@ impl VitaPhysicsEngine {
             return;
         }
 
+        if self.is_searching() {
+            let len = self.search.visible_matches().len();
+            if len == 0 {
+                return;
+            }
+            let next = match self.search.focused_idx {
+                None => 0,
+                Some(cur) if reverse => (cur + len - 1) % len,
+                Some(cur) => (cur + 1) % len,
+            };
+            self.search.focused_idx = Some(next);
+            self.events.push(EngineEvent::Sound(SoundCue::HoverTick));
+            return;
+        }
+
         if let Some(folder_id) = self
             .open_folder
             .as_ref()
@@ -2844,6 +3143,27 @@ impl VitaPhysicsEngine {
     pub fn activate_focused_bubble(&mut self, viewport: Size2, settings: &VitaSettings) -> bool {
         if self.launch_state.is_some() || self.is_dismissing {
             return false;
+        }
+
+        if self.is_searching() {
+            let metrics = VitaGridMetrics::new(viewport, settings);
+            let visible = self.search.visible_matches();
+            let idx = self.search.focused_idx.unwrap_or(0);
+            let Some(m) = visible.get(idx) else {
+                return false;
+            };
+            let app_id = m.app.id.clone();
+            let sm = SearchViewMetrics::new(viewport, &metrics);
+            let center = self
+                .bodies
+                .get(&app_id)
+                .filter(|b| b.initialized)
+                .map_or_else(
+                    || sm.slot_position(idx, visible.len(), &metrics).2,
+                    |b| Point2::new(b.pos[0], b.pos[1]),
+                );
+            self.trigger_launch_by_id(&app_id, center, metrics.bubble_radius, settings);
+            return true;
         }
 
         if let Some((folder_id, member_idx)) = self
@@ -3024,6 +3344,37 @@ impl VitaPhysicsEngine {
         });
         self.background_alpha = bg_alpha;
         self.ui_chrome_alpha = 0.0;
+    }
+
+    #[must_use]
+    pub fn hit_test_search_bubble(
+        &self,
+        point: Point2,
+        viewport: Size2,
+        settings: &VitaSettings,
+    ) -> Option<(String, Point2)> {
+        if !self.is_searching() {
+            return None;
+        }
+        let metrics = VitaGridMetrics::new(viewport, settings);
+        let sm = SearchViewMetrics::new(viewport, &metrics);
+        let visible = self.search.visible_matches();
+        let hit_r = metrics.bubble_radius * 1.14;
+        let hit_r_sq = hit_r * hit_r;
+        for (slot, m) in visible.iter().enumerate() {
+            let center = self
+                .bodies
+                .get(&m.app.id)
+                .filter(|b| b.initialized)
+                .map_or_else(
+                    || sm.slot_position(slot, visible.len(), &metrics).2,
+                    |b| Point2::new(b.pos[0], b.pos[1]),
+                );
+            if point.dist_sq(center) <= hit_r_sq {
+                return Some((m.app.id.clone(), center));
+            }
+        }
+        None
     }
 
     #[must_use]
@@ -3332,7 +3683,12 @@ mod tests {
         engine.open_context_menu_for_target("app.2", None, Point2::new(200.0, 200.0));
         let menu = engine.context_menu.clone().expect("root menu");
         assert!(menu.actions.contains(&ContextMenuAction::MoveToFolderMenu));
-        engine.execute_context_menu_action(menu, ContextMenuAction::MoveToFolderMenu, vp, &settings);
+        engine.execute_context_menu_action(
+            menu,
+            ContextMenuAction::MoveToFolderMenu,
+            vp,
+            &settings,
+        );
         let sub = engine.context_menu.clone().expect("folder picker menu");
         let pick_f1 = sub
             .actions
@@ -3353,12 +3709,9 @@ mod tests {
             &settings,
         );
         let sub2 = engine.context_menu.clone().expect("folder picker 2");
-        assert!(
-            !sub2
-                .actions
-                .iter()
-                .any(|a| matches!(a, ContextMenuAction::MoveToFolder { folder_id, .. } if folder_id == &f1))
-        );
+        assert!(!sub2.actions.iter().any(
+            |a| matches!(a, ContextMenuAction::MoveToFolder { folder_id, .. } if folder_id == &f1)
+        ));
         let pick_f2 = sub2
             .actions
             .iter()
@@ -3398,5 +3751,85 @@ mod tests {
         assert!(engine.find_folder(&fid).is_none());
         assert!(!engine.is_folder_open());
         assert_eq!(engine.items.len(), 6);
+    }
+
+    #[test]
+    fn fuzzy_search_triggers_only_on_home_grid_and_launches_folder_apps() {
+        let settings = VitaSettings::default();
+        let vp = Size2::new(1280.0, 720.0);
+        let mut engine = VitaPhysicsEngine::new();
+        let mut apps = sample_apps(30);
+        apps[0].name = "Safari".to_owned();
+        apps[1].name = "Affinity Photo".to_owned();
+        apps[2].name = "Affinity Designer".to_owned();
+        engine.set_grid_items(vec![
+            GridItem::App(apps[0].clone()),
+            GridItem::Folder(FolderEntry {
+                id: "folder.1".to_owned(),
+                name: "Design Suite".to_owned(),
+                apps: vec![apps[1].clone(), apps[2].clone()],
+            }),
+        ]);
+        engine.snap_to_steady_state(0, vp, &settings);
+
+        // Ignored inside Edit Mode and inside an open folder
+        engine.set_edit_mode(true);
+        assert!(!engine.handle_search_key(SearchKey::Char('a'), vp, &settings));
+        engine.set_edit_mode(false);
+        assert!(engine.open_folder_by_id("folder.1", vp, &settings));
+        assert!(!engine.handle_search_key(SearchKey::Char('a'), vp, &settings));
+        engine.open_folder = None;
+
+        // Normal home grid: typing enters search, flattens folder apps, and auto-focuses match #1
+        for ch in "afp".chars() {
+            assert!(engine.handle_search_key(SearchKey::Char(ch), vp, &settings));
+        }
+        assert!(engine.is_searching());
+        assert_eq!(engine.search.matches.len(), 1);
+        assert_eq!(engine.search.matches[0].app.id, apps[1].id);
+        assert_eq!(engine.search.focused_idx, Some(0));
+
+        // Backspace to empty exits cleanly without dismissing AppArea and flushes deferred rescans
+        let mut rescanned = apps.clone();
+        rescanned.push(AppEntry {
+            id: "app.new".to_owned(),
+            name: "Zed".to_owned(),
+            exec_path: "/mock/zed".to_owned(),
+            icon_hint: None,
+            exec_args: Vec::new(),
+            is_terminal: false,
+            aumid: None,
+            mtime_ns: 2,
+        });
+        engine.queue_or_apply_apps(rescanned);
+        assert_eq!(engine.items.len(), 2); // deferred while searching
+        for _ in 0..3 {
+            assert!(engine.handle_search_key(SearchKey::Backspace, vp, &settings));
+        }
+        assert!(!engine.is_searching());
+        assert!(!engine.is_dismissing);
+        for _ in 0..40 {
+            engine.step(1.0 / 60.0, vp, &settings);
+        }
+        assert_eq!(engine.search.matches.len(), 0);
+        assert_eq!(engine.items.len(), 31); // deferred rescan committed cleanly after fade-out
+
+        // Typing again + Enter launches the auto-focused folder app directly
+        engine.set_grid_items(vec![
+            GridItem::App(apps[0].clone()),
+            GridItem::Folder(FolderEntry {
+                id: "folder.1".to_owned(),
+                name: "Design Suite".to_owned(),
+                apps: vec![apps[1].clone(), apps[2].clone()],
+            }),
+        ]);
+        for ch in "des".chars() {
+            assert!(engine.handle_search_key(SearchKey::Char(ch), vp, &settings));
+        }
+        assert!(engine.activate_focused_bubble(vp, &settings));
+        assert_eq!(
+            engine.launch_state.as_ref().map(|l| l.app_id.as_str()),
+            Some(apps[2].id.as_str())
+        );
     }
 }

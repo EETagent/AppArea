@@ -149,6 +149,11 @@ impl L10n {
         section_sound_effects: "Zvuk a efekty PS Vita", "PS Vita Audio & SFX";
         section_shortcuts: "Zkratky a dotyková gesta", "Shortcuts & Touch Gestures";
         section_language: "Jazyk rozhraní", "Interface Language";
+        section_quick_search: "Rychlé vyhledávání", "Quick Search";
+        fuzzy_search_enable: "Vyhledávat psaním (fuzzy)", "Type to fuzzy search apps";
+        search_include_folders: "Zahrnout aplikace ve složkách", "Include apps inside folders";
+        search_match_folder_names: "Vyhledávat i podle názvu složky", "Match parent folder names";
+        search_no_matches: "Žádné odpovídající aplikace", "No matching apps";
         section_app_library: "Knihovna aplikací", "App Library";
         section_developer_access: "Vývojářský režim", "Developer Mode";
 
@@ -329,21 +334,23 @@ impl L10n {
     }
 
     #[must_use]
-    pub const fn shortcut_lines(&self) -> [&'static str; 5] {
+    pub const fn shortcut_lines(&self) -> [&'static str; 6] {
         match self.lang {
             ResolvedLanguage::Cs => [
                 "• Přepnutí: Option/Alt + Space, F4 nebo `apparea --toggle`",
+                "• Hledání: Začněte psát na ploše (Enter spustí, Esc ukončí)",
                 "• Posun: Kolečko myši / 2 prsty na trackpadu / 1 prst na dotyku",
                 "• Přesun ikon: Tažení myší / podržení 300 ms a tažení prstem",
                 "• Zavření: Esc / klik na pozadí / stažení 2 prsty / přetažení",
-                "• Nastavení: Cmd/Ctrl + , / pravý klik / podržení pozadí 450 ms",
+                "• Nastavení a úpravy: Cmd/Ctrl + , / Cmd/Ctrl + E / pravý klik",
             ],
             ResolvedLanguage::En => [
                 "• Toggle: Option/Alt + Space, F4, or `apparea --toggle`",
+                "• Search: Start typing on the home grid (Enter launches, Esc exits)",
                 "• Scroll: Mouse Wheel / 2-Finger Trackpad / 1-Finger Touch Pan",
                 "• Reorder: Click & Drag (Mouse) / 300ms Long-Press & Drag (Touch)",
                 "• Dismiss: Esc / Click Empty Space / 2-Finger Pinch-In / Overscroll",
-                "• Settings: Cmd/Ctrl + , / Right-Click / 450ms Background Long-Press",
+                "• Settings & Edit: Cmd/Ctrl + , / Cmd/Ctrl + E / Right-Click",
             ],
         }
     }

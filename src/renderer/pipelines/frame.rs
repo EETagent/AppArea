@@ -16,6 +16,7 @@ use crate::engine::layout::{
     EditChromeMetrics, FolderViewMetrics, Point2, Rect2, Size2, VitaGridMetrics,
 };
 use crate::engine::physics::{BubbleRenderState, VitaPhysicsEngine};
+use crate::engine::search::SearchRenderState;
 use crate::renderer::text::LabelDrawRequest;
 
 // Discriminants match the cases in vita_chrome.wgsl.
@@ -31,6 +32,8 @@ enum ChromeKind {
     Merge = 7,
     Menu = 8,
     Selection = 9,
+    SearchIcon = 10,
+    ClearButton = 11,
 }
 
 fn square(center: Point2, radius: f64) -> Rect2 {
@@ -125,7 +128,7 @@ impl BubbleGrid<'_> {
             } else {
                 st.app_id.into()
             },
-            text: st.name,
+            text: st.name.into(),
             center_x_px: (st.screen_center.x * self.scale) as f32,
             top_y_px: (top * self.scale) as f32,
             max_width_px: (self.label_width * self.scale) as f32,
@@ -135,6 +138,7 @@ impl BubbleGrid<'_> {
             scale_factor: self.scale as f32,
             color: [255; 3],
             bold: false,
+            left_aligned: false,
         }
     }
 }
@@ -267,7 +271,11 @@ impl LauncherRenderer {
                     + snapshot
                         .open_folder
                         .as_ref()
-                        .map_or(0, |folder| folder.members.len() + 1),
+                        .map_or(0, |folder| folder.members.len() + 1)
+                    + snapshot
+                        .search
+                        .as_ref()
+                        .map_or(0, |search| search.bubbles.len() * 2 + 2),
             );
         }
 
@@ -275,7 +283,10 @@ impl LauncherRenderer {
             .open_folder
             .as_ref()
             .map_or(0.0_f32, |of| of.progress);
-        let home_chrome_a = snapshot.edit_mode_alpha * (1.0 - open_p * 1.8).clamp(0.0, 1.0);
+        let search_p = snapshot.search.as_ref().map_or(0.0_f32, |s| s.progress);
+        let home_chrome_a = snapshot.edit_mode_alpha
+            * (1.0 - open_p * 1.8).clamp(0.0, 1.0)
+            * (1.0 - search_p * 1.8).clamp(0.0, 1.0);
 
         let total_pages = metrics.page_count(physics.items.len());
         if home_chrome_a > 0.01 {
@@ -316,7 +327,9 @@ impl LauncherRenderer {
             &mut labels,
         );
 
-        let dots_alpha = physics.ui_chrome_alpha * (1.0 - open_p * 2.2).clamp(0.0, 1.0);
+        let dots_alpha = physics.ui_chrome_alpha
+            * (1.0 - open_p * 2.2).clamp(0.0, 1.0)
+            * (1.0 - search_p * 2.2).clamp(0.0, 1.0);
         if total_pages > 1 && dots_alpha > 0.01 {
             let quad_size = metrics.dot_radius * 6.2;
             for p in 0..total_pages {
@@ -344,6 +357,16 @@ impl LauncherRenderer {
                 ..grid
             };
             self.stage_bubbles(&grid, &of.members, &[], &mut labels);
+        }
+        if let Some(search) = &snapshot.search {
+            self.stage_search(
+                search,
+                &grid,
+                L10n::new(settings.language),
+                vp_pts,
+                scale,
+                &mut labels,
+            );
         }
 
         if snapshot.back_button_alpha > 0.01 {
@@ -442,7 +465,7 @@ impl LauncherRenderer {
         if !of.title_display.is_empty() {
             labels.push(LabelDrawRequest {
                 app_id: format!("__folder_title_{}", of.folder_id).into(),
-                text: of.title_display,
+                text: of.title_display.into(),
                 center_x_px: (title_center_x_pts * scale) as f32,
                 top_y_px: (title_top_pts * scale) as f32,
                 max_width_px: ((pill.width - 28.0).max(80.0) * scale) as f32,
@@ -452,6 +475,7 @@ impl LauncherRenderer {
                 scale_factor: scale as f32,
                 color: [255, 255, 255],
                 bold: true,
+                left_aligned: false,
             });
         }
 
@@ -472,6 +496,174 @@ impl LauncherRenderer {
             self.chrome_folder_back
                 .cpu
                 .push(ChromeInstance::new(ChromeKind::Caret, caret, pill_a));
+        }
+    }
+
+    fn stage_search<'a>(
+        &mut self,
+        search: &SearchRenderState<'a>,
+        base_grid: &BubbleGrid<'_>,
+        l10n: L10n,
+        vp_pts: Size2,
+        scale: f64,
+        labels: &mut Vec<LabelDrawRequest<'a>>,
+    ) {
+        // Reuse the nearer foreground bubble layer (idle whenever folders are closed).
+        // Always stage bubbles first so on-page matches stay solid even when pill alpha approaches 0.
+        let search_grid = BubbleGrid {
+            in_folder: true,
+            edit_alpha: 0.0,
+            ..*base_grid
+        };
+        self.stage_bubbles(&search_grid, &search.bubbles, &[], labels);
+
+        let p = search.progress;
+        if p <= 0.002 {
+            return;
+        }
+
+        // Subtle muted parent-folder subtitle below matched folder apps
+        for (st, folder_name) in search.bubbles.iter().zip(&search.folder_names) {
+            if let Some(folder_name) = *folder_name
+                && st.label_alpha > 0.01
+                && !st.is_launching
+            {
+                let tag_font = (search_grid.font_size * 0.78).max(10.0);
+                let tag_top = st.screen_center.y
+                    + st.radius * f64::from(st.scale * st.squash_y)
+                    + search_grid.label_gap
+                    + search_grid.font_size * 1.24;
+                labels.push(LabelDrawRequest {
+                    app_id: format!("__search_folder_{}", st.app_id).into(),
+                    text: folder_name.into(),
+                    center_x_px: (st.screen_center.x * scale) as f32,
+                    top_y_px: (tag_top * scale) as f32,
+                    max_width_px: (search_grid.label_width * scale) as f32,
+                    font_size_px: (tag_font * scale) as f32,
+                    alpha: st.label_alpha * 0.88,
+                    shadow_strength: search_grid.settings.label_shadow_strength as f32 * 1.15,
+                    scale_factor: scale as f32,
+                    color: [212, 236, 255],
+                    bold: false,
+                    left_aligned: false,
+                });
+            }
+        }
+
+        // Top-center recessed PS Vita crystal search pill
+        let mut pill = ChromeInstance::new(ChromeKind::Title, search.pill, p)
+            .rounded((search.pill.height * 0.5) as f32)
+            .hovered(search.pill_hovered);
+        pill.params[2] = 1.0;
+        self.chrome_front.cpu.push(pill);
+
+        self.chrome_front.cpu.push(ChromeInstance::new(
+            ChromeKind::SearchIcon,
+            square(search.icon_center, search.icon_radius),
+            p,
+        ));
+        self.chrome_front.cpu.push(
+            ChromeInstance::new(
+                ChromeKind::ClearButton,
+                square(search.clear_center, search.clear_radius),
+                p,
+            )
+            .hovered(search.clear_hovered),
+        );
+
+        let mut text_right_pts = search.text_right_x;
+        if search.overflow_count > 0 {
+            let badge_text = format!("+{}", search.overflow_count);
+            let badge_font_pts = (search.font_size * 0.72).clamp(11.5, 16.0);
+            let badge_font_px = (badge_font_pts * scale) as f32;
+            let badge_max_px = (80.0 * scale) as f32;
+            let badge_w_px = self.labels.cached_line_width(
+                "__search_overflow",
+                &badge_text,
+                badge_font_px,
+                badge_max_px,
+                true,
+            );
+            let badge_w_pts = f64::from(badge_w_px) / scale;
+            let badge_top_pts = search.pill.y + (search.pill.height - badge_font_pts * 1.24) * 0.5;
+            let badge_cx_pts = text_right_pts - badge_w_pts * 0.5 - 2.0;
+            text_right_pts = badge_cx_pts - badge_w_pts * 0.5 - 10.0;
+            labels.push(LabelDrawRequest {
+                app_id: "__search_overflow".into(),
+                text: badge_text.into(),
+                center_x_px: (badge_cx_pts * scale) as f32,
+                top_y_px: (badge_top_pts * scale) as f32,
+                max_width_px: badge_max_px,
+                font_size_px: badge_font_px,
+                alpha: p * 0.84,
+                shadow_strength: 0.6,
+                scale_factor: scale as f32,
+                color: [198, 232, 255],
+                bold: true,
+                left_aligned: false,
+            });
+        }
+
+        let font_px = (search.font_size * scale) as f32;
+        let max_text_w_pts = (text_right_pts - search.text_left_x).max(40.0);
+        let max_text_w_px = (max_text_w_pts * scale) as f32;
+        let text_top_pts = search.pill.y + (search.pill.height - search.font_size * 1.24) * 0.5;
+        let query_w_pts = if search.query.is_empty() {
+            0.0
+        } else {
+            let w_px = self.labels.cached_line_width(
+                "__search_query",
+                search.query,
+                font_px,
+                max_text_w_px,
+                true,
+            );
+            labels.push(LabelDrawRequest {
+                app_id: "__search_query".into(),
+                text: search.query.into(),
+                center_x_px: (search.text_left_x * scale) as f32,
+                top_y_px: (text_top_pts * scale) as f32,
+                max_width_px: max_text_w_px,
+                font_size_px: font_px,
+                alpha: p,
+                shadow_strength: 0.75,
+                scale_factor: scale as f32,
+                color: [255, 255, 255],
+                bold: true,
+                left_aligned: true,
+            });
+            f64::from(w_px) / scale
+        };
+
+        if search.caret_visible {
+            let caret_h = search.font_size * 1.12;
+            let caret = Rect2::new(
+                search.text_left_x + query_w_pts + 2.0,
+                search.pill.y + (search.pill.height - caret_h) * 0.5,
+                2.2,
+                caret_h,
+            );
+            self.chrome_front
+                .cpu
+                .push(ChromeInstance::new(ChromeKind::Caret, caret, p));
+        }
+
+        if search.bubbles.is_empty() && p > 0.02 {
+            let empty_font_pts = (search.font_size * 0.96).clamp(15.0, 22.0);
+            labels.push(LabelDrawRequest {
+                app_id: "__search_empty".into(),
+                text: l10n.search_no_matches().into(),
+                center_x_px: (vp_pts.width * 0.5 * scale) as f32,
+                top_y_px: ((vp_pts.height * 0.50 - empty_font_pts * 0.6) * scale) as f32,
+                max_width_px: (vp_pts.width * 0.60 * scale) as f32,
+                font_size_px: (empty_font_pts * scale) as f32,
+                alpha: p * 0.78,
+                shadow_strength: 0.70,
+                scale_factor: scale as f32,
+                color: [215, 236, 255],
+                bold: false,
+                left_aligned: false,
+            });
         }
     }
 
@@ -539,7 +731,7 @@ impl LauncherRenderer {
             let text_top_pts = row_y + (row_h - menu_font_pts * 1.24) * 0.5;
             labels.push(LabelDrawRequest {
                 app_id: format!("__ctx_row_{row_idx}").into(),
-                text: action_text,
+                text: action_text.into(),
                 center_x_px: ((card.x + card.width * 0.5) * scale) as f32,
                 top_y_px: (text_top_pts * scale) as f32,
                 max_width_px: ((card.width - 20.0) * scale) as f32,
@@ -553,6 +745,7 @@ impl LauncherRenderer {
                     [26, 36, 54]
                 },
                 bold: true,
+                left_aligned: false,
             });
         }
     }

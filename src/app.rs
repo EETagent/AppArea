@@ -31,6 +31,7 @@ use crate::config::{
 use crate::engine::folder::TitleEditKey;
 use crate::engine::layout::{Point2, Size2};
 use crate::engine::physics::{EngineEvent, SoundCue, VitaPhysicsEngine};
+use crate::engine::search::SearchKey;
 use crate::input::gesture::{
     GesturePhase, InputRouter, NavKey, PointerButton, RawInputEvent, ScrollPhase,
 };
@@ -681,6 +682,23 @@ impl AppAreaApp {
             return;
         };
 
+        if self.physics.is_searching() {
+            let vis = self.physics.search.visible_matches();
+            let mut front = 0usize;
+            for i in 0..self.pending_offpage_icons.len() {
+                if vis
+                    .iter()
+                    .any(|m| m.app.id == self.pending_offpage_icons[i].app_id)
+                {
+                    self.pending_offpage_icons.swap(front, i);
+                    front += 1;
+                    if front >= MAX_OFFPAGE_UPLOADS_PER_FRAME {
+                        break;
+                    }
+                }
+            }
+        }
+
         let count = self
             .pending_offpage_icons
             .len()
@@ -722,7 +740,9 @@ impl AppAreaApp {
         let Some(launcher) = &mut self.launcher else {
             return;
         };
-        let want_ime = self.physics.is_editing_folder_title();
+        let want_ime = self.physics.is_editing_folder_title()
+            || self.physics.is_searching()
+            || self.physics.can_start_search(&self.settings);
         if want_ime != self.ime_enabled {
             self.ime_enabled = want_ime;
             launcher.window.set_ime_allowed(want_ime);
@@ -1067,6 +1087,9 @@ impl ApplicationHandler<UserEvent> for AppAreaApp {
                         self.audio.update_config(AudioConfig::from(&self.settings));
                         self.physics
                             .set_default_folder_prefix(l10n.folder_default_name_prefix());
+                        let launcher_vp = self.launcher_viewport_logical();
+                        self.physics
+                            .sync_search_settings(launcher_vp, &self.settings);
                         if let Some(tray) = &mut self.tray {
                             tray.refresh_labels(l10n, self.launcher_visible);
                             tray.apply_appearance(
@@ -1297,15 +1320,37 @@ impl ApplicationHandler<UserEvent> for AppAreaApp {
                     }
                     self.process_router_actions(event_loop);
                     self.process_engine_events(event_loop);
+                } else if self.physics.is_searching() {
+                    for ev in map_active_search_events(
+                        &key_ev.logical_key,
+                        key_ev.physical_key,
+                        key_ev.text.as_deref(),
+                        shift,
+                        cmd_or_ctrl,
+                    ) {
+                        self.input_router
+                            .handle_event(ev, &mut self.physics, vp, &self.settings);
+                    }
+                    self.process_router_actions(event_loop);
+                    self.process_engine_events(event_loop);
                 } else {
-                    let mapped = map_nav_key(&key_ev.logical_key, key_ev.physical_key, shift);
-                    if let Some(key) = mapped {
-                        self.input_router.handle_event(
-                            RawInputEvent::KeyPressed { key, cmd_or_ctrl },
-                            &mut self.physics,
-                            vp,
-                            &self.settings,
-                        );
+                    let events = map_home_key_events(
+                        &key_ev.logical_key,
+                        key_ev.physical_key,
+                        key_ev.text.as_deref(),
+                        shift,
+                        cmd_or_ctrl,
+                        self.physics.can_start_search(&self.settings),
+                    );
+                    if !events.is_empty() {
+                        for ev in events {
+                            self.input_router.handle_event(
+                                ev,
+                                &mut self.physics,
+                                vp,
+                                &self.settings,
+                            );
+                        }
                         self.process_router_actions(event_loop);
                         self.process_engine_events(event_loop);
                     }
@@ -1313,17 +1358,32 @@ impl ApplicationHandler<UserEvent> for AppAreaApp {
             }
 
             WindowEvent::Ime(Ime::Commit(text)) => {
-                if self.launcher_visible && self.physics.is_editing_folder_title() {
-                    for ch in text.chars().filter(|c| !c.is_control()) {
-                        self.input_router.handle_event(
-                            RawInputEvent::TitleEdit(TitleEditKey::Char(ch)),
-                            &mut self.physics,
-                            vp,
-                            &self.settings,
-                        );
+                if self.launcher_visible {
+                    if self.physics.is_editing_folder_title() {
+                        for ch in text.chars().filter(|c| !c.is_control()) {
+                            self.input_router.handle_event(
+                                RawInputEvent::TitleEdit(TitleEditKey::Char(ch)),
+                                &mut self.physics,
+                                vp,
+                                &self.settings,
+                            );
+                        }
+                        self.process_router_actions(event_loop);
+                        self.process_engine_events(event_loop);
+                    } else if self.physics.is_searching()
+                        || self.physics.can_start_search(&self.settings)
+                    {
+                        for ch in text.chars().filter(|c| !c.is_control()) {
+                            self.input_router.handle_event(
+                                RawInputEvent::SearchInput(SearchKey::Char(ch)),
+                                &mut self.physics,
+                                vp,
+                                &self.settings,
+                            );
+                        }
+                        self.process_router_actions(event_loop);
+                        self.process_engine_events(event_loop);
                     }
-                    self.process_router_actions(event_loop);
-                    self.process_engine_events(event_loop);
                 }
             }
 
@@ -1467,6 +1527,112 @@ fn map_title_edit_keys(logical: &Key, text: Option<&str>, cmd_or_ctrl: bool) -> 
     }
     if let Key::Named(NamedKey::Space) = logical {
         return vec![TitleEditKey::Char(' ')];
+    }
+    Vec::new()
+}
+
+fn map_home_key_events(
+    logical: &Key,
+    physical: PhysicalKey,
+    text: Option<&str>,
+    shift: bool,
+    cmd_or_ctrl: bool,
+    can_start_search: bool,
+) -> Vec<RawInputEvent> {
+    let nav = map_nav_key(logical, physical, shift);
+    let is_direct_nav = matches!(
+        nav,
+        Some(
+            NavKey::Escape
+                | NavKey::Up
+                | NavKey::Down
+                | NavKey::Left
+                | NavKey::Right
+                | NavKey::PageUp
+                | NavKey::PageDown
+                | NavKey::Home
+                | NavKey::Tab
+                | NavKey::ShiftTab
+                | NavKey::Enter
+                | NavKey::Space
+        )
+    );
+    if !cmd_or_ctrl
+        && can_start_search
+        && !is_direct_nav
+        && let Some(txt) = text
+    {
+        let chars: Vec<RawInputEvent> = txt
+            .chars()
+            .filter(|c| !c.is_control() && !c.is_whitespace())
+            .map(|c| RawInputEvent::SearchInput(SearchKey::Char(c)))
+            .collect();
+        if !chars.is_empty() {
+            return chars;
+        }
+    }
+    nav.map(|key| RawInputEvent::KeyPressed { key, cmd_or_ctrl })
+        .into_iter()
+        .collect()
+}
+
+fn map_active_search_events(
+    logical: &Key,
+    physical: PhysicalKey,
+    text: Option<&str>,
+    shift: bool,
+    cmd_or_ctrl: bool,
+) -> Vec<RawInputEvent> {
+    let nav = match logical {
+        Key::Named(NamedKey::Escape) => Some(NavKey::Escape),
+        Key::Named(NamedKey::Enter) => Some(NavKey::Enter),
+        Key::Named(NamedKey::ArrowUp) => Some(NavKey::Up),
+        Key::Named(NamedKey::ArrowDown) => Some(NavKey::Down),
+        Key::Named(NamedKey::ArrowLeft) => Some(NavKey::Left),
+        Key::Named(NamedKey::ArrowRight) => Some(NavKey::Right),
+        Key::Named(NamedKey::Tab) => Some(if shift { NavKey::ShiftTab } else { NavKey::Tab }),
+        _ => None,
+    };
+    if let Some(key) = nav {
+        return vec![RawInputEvent::KeyPressed {
+            key,
+            cmd_or_ctrl: false,
+        }];
+    }
+    match logical {
+        Key::Named(NamedKey::Backspace) => {
+            return vec![RawInputEvent::SearchInput(if cmd_or_ctrl {
+                SearchKey::ClearAll
+            } else {
+                SearchKey::Backspace
+            })];
+        }
+        Key::Character(c) if cmd_or_ctrl && c.as_str().eq_ignore_ascii_case("a") => {
+            return vec![RawInputEvent::SearchInput(SearchKey::ClearAll)];
+        }
+        _ => {}
+    }
+    if cmd_or_ctrl {
+        if let Some(key @ (NavKey::Comma | NavKey::KeyQ)) = map_nav_key(logical, physical, shift) {
+            return vec![RawInputEvent::KeyPressed {
+                key,
+                cmd_or_ctrl: true,
+            }];
+        }
+        return Vec::new();
+    }
+    if let Some(txt) = text {
+        let chars: Vec<RawInputEvent> = txt
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .map(|ch| RawInputEvent::SearchInput(SearchKey::Char(ch)))
+            .collect();
+        if !chars.is_empty() {
+            return chars;
+        }
+    }
+    if let Key::Named(NamedKey::Space) = logical {
+        return vec![RawInputEvent::SearchInput(SearchKey::Char(' '))];
     }
     Vec::new()
 }

@@ -13,7 +13,7 @@ use crate::renderer::context::{LAUNCHER_MSAA, launcher_depth};
 #[derive(Debug, Clone)]
 pub struct LabelDrawRequest<'a> {
     pub app_id: Cow<'a, str>,
-    pub text: &'a str,
+    pub text: Cow<'a, str>,
     pub center_x_px: f32,
     pub top_y_px: f32,
     pub max_width_px: f32,
@@ -23,6 +23,7 @@ pub struct LabelDrawRequest<'a> {
     pub scale_factor: f32,
     pub color: [u8; 3],
     pub bold: bool,
+    pub left_aligned: bool,
 }
 
 struct CachedLabelBuffer {
@@ -72,6 +73,42 @@ impl LabelRenderer {
         }
     }
 
+    /// Ensures `key`'s shaped/truncated label buffer is cached and returns its rendered width in px
+    /// (zero shaping on steady frames when text, font size, max width, and weight are unchanged).
+    pub fn cached_line_width(
+        &mut self,
+        key: &str,
+        text: &str,
+        font_size_px: f32,
+        max_width_px: f32,
+        bold: bool,
+    ) -> f32 {
+        let font_key = (font_size_px * 10.0).round() as u32;
+        let max_w_key = max_width_px.round() as u32;
+        let needs_build = self.buffers.get(key).is_none_or(|cached| {
+            cached.text != text
+                || cached.font_key != font_key
+                || cached.max_w_key != max_w_key
+                || cached.bold != bold
+        });
+        if needs_build {
+            let entry = build_truncated_label_buffer(
+                &mut self.font_system,
+                text,
+                font_size_px,
+                max_width_px,
+                font_key,
+                max_w_key,
+                bold,
+            );
+            let width = entry.measured_width_px;
+            self.buffers.insert(key.to_owned(), entry);
+            width
+        } else {
+            self.buffers.get(key).map_or(0.0, |c| c.measured_width_px)
+        }
+    }
+
     /// Measures `(full_text_width_px, prefix_width_px)` for exact inline title-bar caret placement.
     pub fn measure_prefix_width(
         &mut self,
@@ -111,26 +148,13 @@ impl LabelRenderer {
 
         // Ensure every visible label is shaped & ellipsis-truncated cleanly to fit `max_width_px`
         for req in requests {
-            let font_key = (req.font_size_px * 10.0).round() as u32;
-            let max_w_key = req.max_width_px.round() as u32;
-            let needs_build = self.buffers.get(req.app_id.as_ref()).is_none_or(|cached| {
-                cached.text != req.text
-                    || cached.font_key != font_key
-                    || cached.max_w_key != max_w_key
-                    || cached.bold != req.bold
-            });
-            if needs_build {
-                let entry = build_truncated_label_buffer(
-                    &mut self.font_system,
-                    req.text,
-                    req.font_size_px,
-                    req.max_width_px,
-                    font_key,
-                    max_w_key,
-                    req.bold,
-                );
-                self.buffers.insert(req.app_id.as_ref().to_owned(), entry);
-            }
+            let _ = self.cached_line_width(
+                req.app_id.as_ref(),
+                req.text.as_ref(),
+                req.font_size_px,
+                req.max_width_px,
+                req.bold,
+            );
         }
 
         // Assemble dual-layer soft dark drop shadows + crisp foreground text areas
@@ -145,7 +169,11 @@ impl LabelRenderer {
             let Some(cached) = self.buffers.get(req.app_id.as_ref()) else {
                 continue;
             };
-            let left = req.center_x_px - cached.measured_width_px * 0.5;
+            let left = if req.left_aligned {
+                req.center_x_px
+            } else {
+                req.center_x_px - cached.measured_width_px * 0.5
+            };
             let top = req.top_y_px;
             let bounds = TextBounds {
                 left: 0,

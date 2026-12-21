@@ -207,6 +207,11 @@ pub struct VitaSettings {
     pub colorful_menu_bar_icon: bool,
     pub show_dock_icon: bool,
 
+    // Quick Fuzzy Search (documented non-1:1 LiveArea extension)
+    pub fuzzy_search_enabled: bool,
+    pub search_include_folders: bool,
+    pub search_match_folder_names: bool,
+
     // Layout
     pub grid_pattern: GridPattern,
     pub custom_grid_rows: u8,
@@ -302,6 +307,10 @@ impl Default for VitaSettings {
             show_menu_bar_icon: true,
             colorful_menu_bar_icon: false,
             show_dock_icon: true,
+
+            fuzzy_search_enabled: true,
+            search_include_folders: true,
+            search_match_folder_names: true,
 
             grid_pattern: GridPattern::Vita22,
             custom_grid_rows: 5,
@@ -674,6 +683,9 @@ impl VitaSettings {
             show_menu_bar_icon: self.show_menu_bar_icon,
             colorful_menu_bar_icon: self.colorful_menu_bar_icon,
             show_dock_icon: self.show_dock_icon,
+            fuzzy_search_enabled: self.fuzzy_search_enabled,
+            search_include_folders: self.search_include_folders,
+            search_match_folder_names: self.search_match_folder_names,
             wave_theme_id: std::mem::take(&mut self.wave_theme_id),
             grid_pattern: self.grid_pattern,
             custom_grid_rows: self.custom_grid_rows,
@@ -809,5 +821,27 @@ mod tests {
         assert!(dev_reset.bgm_enabled);
         dev_reset.reset_all(false);
         assert!(!dev_reset.bgm_enabled);
+    }
+
+    #[test]
+    fn fuzzy_search_settings_default_true_and_survive_dev_reset() {
+        let legacy_json = format!(r#"{{"schema_version":{SETTINGS_SCHEMA_VERSION}}}"#);
+        let mut s: VitaSettings = serde_json::from_str(&legacy_json).expect("legacy json");
+        assert!(s.fuzzy_search_enabled);
+        assert!(s.search_include_folders);
+        assert!(s.search_match_folder_names);
+
+        s.fuzzy_search_enabled = false;
+        s.search_include_folders = false;
+        s.search_match_folder_names = false;
+        s.reset_developer_parameters();
+        assert!(!s.fuzzy_search_enabled);
+        assert!(!s.search_include_folders);
+        assert!(!s.search_match_folder_names);
+
+        s.reset_all(true);
+        assert!(s.fuzzy_search_enabled);
+        assert!(s.search_include_folders);
+        assert!(s.search_match_folder_names);
     }
 }

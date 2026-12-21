@@ -298,6 +298,21 @@ impl HeadlessExporter {
         engine.step(0.016, vp, &settings);
         showcase.save("05_psp2wpp_cosmic_gold.png", &engine, &settings)?;
 
+        // 6. Quick Fuzzy Search (single centered honeycomb + folder tags + crystal pill)
+        "classic_blue".clone_into(&mut settings.wave_theme_id);
+        let all_apps = backend.scan_applications();
+        let mut search_grid = vec![GridItem::Folder(FolderEntry {
+            id: "folder:creative".to_owned(),
+            name: "Creative".to_owned(),
+            apps: all_apps.iter().take(6).cloned().collect(),
+        })];
+        search_grid.extend(all_apps.iter().skip(6).cloned().map(GridItem::App));
+        engine.set_grid_items(search_grid);
+        engine.snap_to_steady_state(0, vp, &settings);
+        engine.snap_search_open("a", vp, &settings);
+        engine.step(0.016, vp, &settings);
+        showcase.save("06_fuzzy_search.png", &engine, &settings)?;
+
         Ok(showcase.files)
     }
 
@@ -633,5 +648,15 @@ mod tests {
             .expect("render opened crystal sphere + inline rename frame");
         assert_eq!(rgba_open.len(), 640 * 360 * 4);
         assert!(rgba_open.chunks_exact(4).filter(|px| px[3] > 200).count() > 640 * 360 / 2);
+
+        engine.open_folder = None;
+        engine.snap_to_steady_state(0, vp, &settings);
+        engine.snap_search_open("a", vp, &settings);
+        engine.step(0.016, vp, &settings);
+        let rgba_search = exporter
+            .render_to_rgba(640, 360, 1.0, &engine, &settings, &themes)
+            .expect("render quick fuzzy search frame");
+        assert_eq!(rgba_search.len(), 640 * 360 * 4);
+        assert!(rgba_search.chunks_exact(4).filter(|px| px[3] > 200).count() > 640 * 360 / 2);
     }
 }

@@ -1,6 +1,7 @@
 use crate::config::AppEntry;
 use crate::engine::layout::{Point2, Rect2};
 use crate::engine::physics::BubbleRenderState;
+use crate::engine::search::SearchRenderState;
 
 pub const MAX_FOLDER_NAME_CHARS: usize = 32;
 
@@ -203,6 +204,7 @@ pub struct FrameRenderSnapshot<'a> {
     pub home_app_bubbles: Vec<BubbleRenderState<'a>>,
     pub home_folder_bubbles: Vec<FolderBubbleRenderState<'a>>,
     pub open_folder: Option<OpenFolderRenderState<'a>>,
+    pub search: Option<SearchRenderState<'a>>,
     pub merge_preview: Option<(Point2, f64, f32)>,
     pub edit_mode_alpha: f32,
     pub back_button_alpha: f32,

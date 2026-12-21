@@ -1,9 +1,12 @@
 use super::{BubbleBody, BubbleRenderState, VitaPhysicsEngine};
 use crate::config::settings::VitaSettings;
 use crate::config::{GridItem, MAX_FOLDER_ITEMS};
-use crate::engine::animation::{LaunchAnimationPhase, build_launching_bubble_state, smoothstep};
+use crate::engine::animation::{
+    LaunchAnimationPhase, build_launching_bubble_state, smootherstep, smoothstep,
+};
 use crate::engine::folder::{FolderBubbleRenderState, FrameRenderSnapshot, OpenFolderRenderState};
 use crate::engine::layout::{EditChromeMetrics, FolderViewMetrics, Point2, Size2, VitaGridMetrics};
+use crate::engine::search::{SearchRenderState, SearchViewMetrics};
 
 impl BubbleRenderState<'_> {
     fn from_body(body: Option<&BubbleBody>, is_focused: bool, tilt: f32) -> Self {
@@ -83,138 +86,148 @@ impl VitaPhysicsEngine {
             .open_folder
             .as_ref()
             .map_or(0.0_f32, |o| o.progress.clamp(0.0, 1.0) as f32);
-        let home_folder_fade = (1.0 - open_p * 1.35).clamp(0.0, 1.0);
-        let home_label_folder_fade = (1.0 - open_p * 2.4).clamp(0.0, 1.0);
+        let search_p = self.search.progress.clamp(0.0, 1.0) as f32;
+        let search_eased = smootherstep(0.0, 1.0, f64::from(search_p)) as f32;
+        let search_visible = self.search.visible_matches();
+        let home_folder_fade = (1.0 - open_p * 1.35).clamp(0.0, 1.0) * (1.0 - search_eased);
+        let home_label_folder_fade = (1.0 - open_p * 2.4).clamp(0.0, 1.0) * (1.0 - search_eased);
 
         let mut launching_rendered = false;
 
-        for (idx, item) in self.items.iter().enumerate() {
-            let geom = metrics.geometry(idx);
-            let item_id = item.id();
+        if home_folder_fade > 0.002 || (search_p <= 0.002 && self.launch_state.is_some()) {
+            for (idx, item) in self.items.iter().enumerate() {
+                let geom = metrics.geometry(idx);
+                let item_id = item.id();
 
-            if let Some(launch) = self.launch_state.as_ref().filter(|l| l.app_id == item_id) {
-                if let Some(state) = build_launching_bubble_state(
-                    item_id,
-                    idx,
-                    geom.page,
-                    launch,
-                    screen_center,
-                    metrics,
-                    settings,
-                ) {
-                    home_app_bubbles.push(state);
-                    launching_rendered = true;
+                if search_p > 0.002 && search_visible.iter().any(|m| m.app.id == item_id) {
+                    continue;
                 }
-                continue;
-            }
 
-            let page_delta = geom.page as f64 - self.scroll_offset;
-            if page_delta.abs() > 1.40 || other_fade <= 0.002 || home_folder_fade <= 0.002 {
-                continue;
-            }
+                if let Some(launch) = self.launch_state.as_ref().filter(|l| l.app_id == item_id) {
+                    if let Some(state) = build_launching_bubble_state(
+                        item_id,
+                        idx,
+                        geom.page,
+                        launch,
+                        screen_center,
+                        metrics,
+                        settings,
+                    ) {
+                        home_app_bubbles.push(state);
+                        launching_rendered = true;
+                    }
+                    continue;
+                }
 
-            // Hide the closed folder orb while it has expanded into the giant sphere
-            let is_this_open_folder = self
-                .open_folder
-                .as_ref()
-                .is_some_and(|o| o.folder_id == item_id);
-            let closed_orb_fade = if is_this_open_folder {
-                (1.0 - open_p * 3.5).clamp(0.0, 1.0)
-            } else {
-                home_folder_fade
-            };
-            if closed_orb_fade <= 0.002 {
-                continue;
-            }
+                let page_delta = geom.page as f64 - self.scroll_offset;
+                if page_delta.abs() > 1.40 || other_fade <= 0.002 || home_folder_fade <= 0.002 {
+                    continue;
+                }
 
-            let body = self.bodies.get(item_id);
-            let enter_a = body.map_or(1.0, |b| b.enter_alpha as f32);
-            if enter_a <= 0.005 {
-                continue;
-            }
-
-            let raw_pos = match body {
-                Some(b) if b.initialized => Point2::new(b.pos[0], b.pos[1]),
-                _ => Point2::new(
-                    geom.position.x,
-                    geom.position.y + page_delta * metrics.page_pitch(),
-                ),
-            };
-            let pos = Point2::new(raw_pos.x + other_slide_left_x, raw_pos.y);
-
-            let cull_margin = metrics.bubble_radius * 3.0;
-            if pos.y < -cull_margin
-                || pos.y > viewport.height + cull_margin
-                || pos.x < -cull_margin
-                || pos.x > viewport.width + cull_margin
-            {
-                continue;
-            }
-
-            let is_drag = self.dragging_app_id.as_deref() == Some(item_id);
-            let alpha = if self.is_dismissing {
-                body.map_or(0.0, |b| b.dismiss_alpha as f32)
-            } else {
-                other_fade * enter_a * closed_orb_fade
-            };
-            if alpha <= 0.002 {
-                continue;
-            }
-
-            let label_launch_fade = if self.launch_state.is_some() {
-                (other_fade * 2.0 - 1.0).max(0.0)
-            } else {
-                1.0
-            };
-            let label_dismiss_fade = if self.is_dismissing {
-                body.map_or(0.0, |b| b.dismiss_label_alpha as f32)
-            } else {
-                1.0
-            };
-            let label_alpha = if settings.show_labels { 1.0 } else { 0.0 }
-                * if self.is_dismissing {
-                    label_dismiss_fade
+                // Hide the closed folder orb while it has expanded into the giant sphere
+                let is_this_open_folder = self
+                    .open_folder
+                    .as_ref()
+                    .is_some_and(|o| o.folder_id == item_id);
+                let closed_orb_fade = if is_this_open_folder {
+                    (1.0 - open_p * 3.5).clamp(0.0, 1.0)
                 } else {
-                    alpha * label_launch_fade * home_label_folder_fade
+                    home_folder_fade
+                };
+                if closed_orb_fade <= 0.002 {
+                    continue;
                 }
-                * if is_drag { 0.94 } else { 1.0 };
 
-            let shadow_mult = if self.is_dismissing {
-                body.map_or(0.0, |b| b.dismiss_shadow_alpha as f32)
-            } else if is_drag {
-                settings.drag_shadow_boost as f32
-            } else {
-                1.0 + body.map_or(0.0, |b| b.hover_glow as f32) * 0.28
-            };
+                let body = self.bodies.get(item_id);
+                let enter_a = body.map_or(1.0, |b| b.enter_alpha as f32);
+                if enter_a <= 0.005 {
+                    continue;
+                }
 
-            let is_focused =
-                self.focused_index == Some(idx) && !self.is_dismissing && !self.is_folder_open();
-            let bubble = BubbleRenderState {
-                app_id: item_id,
-                name: item.name(),
-                global_index: idx,
-                page: geom.page,
-                screen_center: pos,
-                radius: metrics.bubble_radius,
-                alpha,
-                label_alpha,
-                shadow_boost: shadow_mult,
-                is_dragging: is_drag,
-                ..BubbleRenderState::from_body(body, is_focused, other_tilt_kick_y)
-            };
-            match item {
-                GridItem::App(_) => home_app_bubbles.push(bubble),
-                GridItem::Folder(folder) => {
-                    let merge_highlight = if self.merge_target_id.as_deref() == Some(item_id) {
-                        self.merge_preview_progress.max(0.35) as f32
+                let raw_pos = match body {
+                    Some(b) if b.initialized => Point2::new(b.pos[0], b.pos[1]),
+                    _ => Point2::new(
+                        geom.position.x,
+                        geom.position.y + page_delta * metrics.page_pitch(),
+                    ),
+                };
+                let pos = Point2::new(raw_pos.x + other_slide_left_x, raw_pos.y);
+
+                let cull_margin = metrics.bubble_radius * 3.0;
+                if pos.y < -cull_margin
+                    || pos.y > viewport.height + cull_margin
+                    || pos.x < -cull_margin
+                    || pos.x > viewport.width + cull_margin
+                {
+                    continue;
+                }
+
+                let is_drag = self.dragging_app_id.as_deref() == Some(item_id);
+                let alpha = if self.is_dismissing {
+                    body.map_or(0.0, |b| b.dismiss_alpha as f32)
+                } else {
+                    other_fade * enter_a * closed_orb_fade
+                };
+                if alpha <= 0.002 {
+                    continue;
+                }
+
+                let label_launch_fade = if self.launch_state.is_some() {
+                    (other_fade * 2.0 - 1.0).max(0.0)
+                } else {
+                    1.0
+                };
+                let label_dismiss_fade = if self.is_dismissing {
+                    body.map_or(0.0, |b| b.dismiss_label_alpha as f32)
+                } else {
+                    1.0
+                };
+                let label_alpha = if settings.show_labels { 1.0 } else { 0.0 }
+                    * if self.is_dismissing {
+                        label_dismiss_fade
                     } else {
-                        0.0
-                    };
-                    home_folder_bubbles.push(FolderBubbleRenderState {
-                        bubble,
-                        merge_highlight,
-                        apps: &folder.apps,
-                    });
+                        alpha * label_launch_fade * home_label_folder_fade
+                    }
+                    * if is_drag { 0.94 } else { 1.0 };
+
+                let shadow_mult = if self.is_dismissing {
+                    body.map_or(0.0, |b| b.dismiss_shadow_alpha as f32)
+                } else if is_drag {
+                    settings.drag_shadow_boost as f32
+                } else {
+                    1.0 + body.map_or(0.0, |b| b.hover_glow as f32) * 0.28
+                };
+
+                let is_focused = self.focused_index == Some(idx)
+                    && !self.is_dismissing
+                    && !self.is_folder_open();
+                let bubble = BubbleRenderState {
+                    app_id: item_id,
+                    name: item.name(),
+                    global_index: idx,
+                    page: geom.page,
+                    screen_center: pos,
+                    radius: metrics.bubble_radius,
+                    alpha,
+                    label_alpha,
+                    shadow_boost: shadow_mult,
+                    is_dragging: is_drag,
+                    ..BubbleRenderState::from_body(body, is_focused, other_tilt_kick_y)
+                };
+                match item {
+                    GridItem::App(_) => home_app_bubbles.push(bubble),
+                    GridItem::Folder(folder) => {
+                        let merge_highlight = if self.merge_target_id.as_deref() == Some(item_id) {
+                            self.merge_preview_progress.max(0.35) as f32
+                        } else {
+                            0.0
+                        };
+                        home_folder_bubbles.push(FolderBubbleRenderState {
+                            bubble,
+                            merge_highlight,
+                            apps: &folder.apps,
+                        });
+                    }
                 }
             }
         }
@@ -320,6 +333,105 @@ impl VitaPhysicsEngine {
             });
         }
 
+        // Build Quick Fuzzy Search single-page centered honeycomb & crystal pill
+        let mut search_render = None;
+        if search_p > 0.002 {
+            let sm = SearchViewMetrics::new(viewport, metrics);
+            let vis_len = search_visible.len();
+            let mut bubbles = Vec::with_capacity(vis_len);
+            let mut folder_names = Vec::with_capacity(vis_len);
+            let mut deferred_launch = None;
+
+            for (slot, m) in search_visible.iter().enumerate() {
+                if let Some(launch) = self.launch_state.as_ref().filter(|l| l.app_id == m.app.id) {
+                    if let Some(state) = build_launching_bubble_state(
+                        &m.app.id,
+                        slot,
+                        0,
+                        launch,
+                        screen_center,
+                        metrics,
+                        settings,
+                    ) {
+                        deferred_launch = Some(state);
+                        launching_rendered = true;
+                    }
+                    continue;
+                }
+
+                // Top-level apps already on the visible home page stay continuously opaque across
+                // search enter/exit transitions so they glide cleanly without fading out & popping.
+                let on_current_home = m.folder_id.is_none()
+                    && self
+                        .items
+                        .iter()
+                        .position(|it| it.id() == m.app.id)
+                        .is_some_and(|idx| {
+                            (metrics.geometry(idx).page as f64 - self.scroll_offset).abs() <= 0.65
+                        });
+                let item_alpha = if on_current_home {
+                    other_fade
+                } else {
+                    search_eased * other_fade
+                };
+                if item_alpha <= 0.002 {
+                    continue;
+                }
+                let body = self.bodies.get(&m.app.id);
+                let raw_pos = match body {
+                    Some(b) if b.initialized => Point2::new(b.pos[0], b.pos[1]),
+                    _ => sm.slot_position(slot, vis_len, metrics).2,
+                };
+                let pos = Point2::new(raw_pos.x + other_slide_left_x, raw_pos.y);
+                let label_a = if settings.show_labels {
+                    if on_current_home {
+                        other_fade
+                    } else {
+                        search_eased * other_fade
+                    }
+                } else {
+                    0.0
+                };
+                let is_focused = self.search.active && self.search.focused_idx == Some(slot);
+                let shadow_boost = 1.0 + body.map_or(0.0, |b| b.hover_glow as f32) * 0.28;
+                bubbles.push(BubbleRenderState {
+                    app_id: &m.app.id,
+                    name: &m.app.name,
+                    global_index: slot,
+                    screen_center: pos,
+                    radius: metrics.bubble_radius,
+                    alpha: item_alpha,
+                    label_alpha: label_a,
+                    shadow_boost,
+                    ..BubbleRenderState::from_body(body, is_focused, other_tilt_kick_y)
+                });
+                folder_names.push(m.folder_name.as_deref());
+            }
+            if let Some(state) = deferred_launch {
+                bubbles.push(state);
+                folder_names.push(None);
+            }
+
+            search_render = Some(SearchRenderState {
+                query: &self.search.query,
+                progress: search_eased * other_fade,
+                pill: sm.pill,
+                icon_center: sm.icon_center,
+                icon_radius: sm.icon_radius,
+                clear_center: sm.clear_center,
+                clear_radius: sm.clear_radius,
+                text_left_x: sm.text_left_x,
+                text_right_x: sm.text_right_x,
+                font_size: sm.font_size,
+                caret_visible: self.search.caret_visible(),
+                pill_hovered: self.search.pill_hovered,
+                clear_hovered: self.search.clear_hovered,
+                overflow_count: self.search.overflow_count(),
+                bubbles,
+                folder_names,
+            });
+        }
+
         // Fallback if launching app wasn't matched (e.g. launched via context menu just as folder closed)
         if !launching_rendered
             && let Some(launch) = &self.launch_state
@@ -359,13 +471,14 @@ impl VitaPhysicsEngine {
         let back_button_alpha = if self.is_dismissing || self.launch_state.is_some() {
             0.0
         } else {
-            self.edit_mode_alpha.max(open_p) * self.ui_chrome_alpha
+            self.edit_mode_alpha.max(open_p).max(search_eased) * self.ui_chrome_alpha
         };
 
         FrameRenderSnapshot {
             home_app_bubbles,
             home_folder_bubbles,
             open_folder: open_folder_render,
+            search: search_render,
             merge_preview,
             edit_mode_alpha: self.edit_mode_alpha * self.ui_chrome_alpha * other_fade,
             back_button_alpha,

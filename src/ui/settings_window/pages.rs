@@ -613,6 +613,28 @@ impl<'a, 'frame> PageRows<'a, 'frame> {
             Some(s.language.display_name(l10n.lang)),
             None,
         );
+        self.heading(l10n.section_quick_search());
+        let icon = RowIconKind::Developer;
+        self.checkbox(
+            icon,
+            l10n.fuzzy_search_enable(),
+            &mut s.fuzzy_search_enabled,
+        );
+        if s.fuzzy_search_enabled {
+            self.checkbox(
+                icon,
+                l10n.search_include_folders(),
+                &mut s.search_include_folders,
+            );
+            if s.search_include_folders {
+                self.checkbox(
+                    icon,
+                    l10n.search_match_folder_names(),
+                    &mut s.search_match_folder_names,
+                );
+            }
+        }
+        self.heading(l10n.section_app_library());
         for (label, command) in [
             (l10n.menu_rescan_apps(), SettingsCommand::RescanApps),
             (l10n.menu_sort_az(), SettingsCommand::SortAppsAz),

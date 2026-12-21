@@ -10,6 +10,8 @@
 //   kind 7: Drag-to-stack crystal folder preview halo enveloping a target app
 //   kind 8: PS Vita frosted translucent '...' popup menu card
 //   kind 9: Popup menu hovered row sky-blue glass highlight pill
+//   kind 10: Quick Search magnifying glass icon (crystal white SDF)
+//   kind 11: Quick Search circular pearl-glass '×' clear button
 
 struct ChromeInstance {
     rect_px: vec4<f32>,  // x, y (top-left), w, h in logical points
@@ -53,6 +55,12 @@ fn sd_triangle_left(p: vec2<f32>, tip: vec2<f32>, half_h: f32, base_w: f32) -> f
     let d_side = dot(q, slope_n);
     let d_left = -q.x;
     return max(max(d_back, d_side), d_left);
+}
+
+fn sd_magnifier(p: vec2<f32>) -> f32 {
+    let lens = abs(length(p - vec2<f32>(-0.14, -0.14)) - 0.42) - 0.105;
+    let handle = sd_segment(p, vec2<f32>(0.18, 0.18), vec2<f32>(0.64, 0.64)) - 0.115;
+    return min(lens, handle);
 }
 
 @vertex
@@ -303,6 +311,34 @@ fn fs_main(in: ChromeOut) -> @location(0) vec4<f32> {
         let top_gloss = smoothstep(0.65, 0.0, in.uv.y) * 0.16;
         rgb = clamp(vec3<f32>(0.14, 0.52, 0.94) + vec3<f32>(top_gloss), vec3<f32>(0.0), vec3<f32>(1.0));
         a = mask * 0.90;
+    } else if (in.kind == 10u) {
+        // ---- Kind 10: Quick Search Magnifying Glass Icon ----
+        let p = in.uv * 2.0 - vec2<f32>(1.0);
+        let icon_mask = 1.0 - smoothstep(-0.055, 0.055, sd_magnifier(p));
+        let sh = (1.0 - smoothstep(-0.08, 0.14, sd_magnifier(p - vec2<f32>(0.04, 0.08)))) * 0.34 * (1.0 - icon_mask);
+        let fg = mix(scene.theme_tint.rgb, vec3<f32>(0.96, 0.99, 1.0), 0.86);
+        a = clamp(icon_mask * 0.92 + sh, 0.0, 0.96);
+        let premul = fg * (icon_mask * 0.92) + vec3<f32>(0.01, 0.03, 0.09) * sh;
+        rgb = premul / max(0.001, a);
+    } else if (in.kind == 11u) {
+        // ---- Kind 11: Quick Search Translucent Crystal '×' Clear Button ----
+        let p = in.uv * 2.0 - vec2<f32>(1.0);
+        let hover = in.params.y;
+        let d_circ = length(p) - 0.84;
+        let body = 1.0 - smoothstep(-0.05, 0.05, d_circ);
+        let rim = exp(-pow(abs(d_circ) / 0.09, 2.0)) * (0.48 + 0.34 * hover);
+
+        let d_x = min(
+            sd_segment(p, vec2<f32>(-0.30, -0.30), vec2<f32>(0.30, 0.30)),
+            sd_segment(p, vec2<f32>(-0.30, 0.30), vec2<f32>(0.30, -0.30)),
+        ) - 0.095;
+        let x_mask = (1.0 - smoothstep(-0.045, 0.045, d_x)) * body;
+
+        let well = mix(scene.theme_tint.rgb, vec3<f32>(0.88, 0.95, 1.0), 0.52 + 0.28 * hover);
+        let fill_a = body * (0.24 + 0.24 * hover);
+        let fg_a = clamp(fill_a + rim * (1.0 - fill_a * 0.35), 0.0, 0.94);
+        a = clamp(max(fg_a, x_mask * 0.96), 0.0, 0.96);
+        rgb = mix(well, vec3<f32>(0.98, 0.995, 1.0), clamp(x_mask + rim * 0.72, 0.0, 1.0));
     }
 
     let out_a = clamp(a * in.alpha, 0.0, 1.0);
