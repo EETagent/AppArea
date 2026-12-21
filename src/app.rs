@@ -13,19 +13,14 @@ use wgpu::{
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{
-    ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
-};
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 
 use crate::audio::{AudioConfig, AudioEngine};
 use crate::cache::apps_cache::{load_apps_cache, save_apps_cache};
-use crate::cache::icon_pack::{
-    DecodedIcon, IconPackCache, IconWriteItem, analyze_straight_rgba, apply_smart_backdrop,
-    generate_monogram_icon,
-};
+use crate::cache::icon_pack::{DecodedIcon, IconPackCache, IconWriteItem};
 use crate::config::i18n::L10n;
 use crate::config::settings::VitaSettings;
 use crate::config::themes::ThemeRegistry;
@@ -40,9 +35,9 @@ use crate::input::gesture::{
     GesturePhase, InputRouter, NavKey, PointerButton, RawInputEvent, ScrollPhase,
 };
 use crate::platform::{
-    DockAction, DockController, IpcCommand, IpcServerGuard, LaunchedAppHandle,
-    NativeTouchCallback, NativeWindowAttachment, PlatformBackend, configure_event_loop_builder,
-    create_backend, start_ipc_listener,
+    DockAction, DockController, IpcCommand, IpcServerGuard, LaunchedAppHandle, NativeTouchCallback,
+    NativeWindowAttachment, PlatformBackend, configure_event_loop_builder, create_backend,
+    start_ipc_listener,
 };
 use crate::renderer::context::GpuContext;
 use crate::renderer::pipelines::LauncherRenderer;
@@ -68,12 +63,15 @@ pub struct LaunchOptions {
 #[derive(Debug)]
 pub enum UserEvent {
     ToggleLauncher,
-    OpenSettings { floating: bool },
+    OpenSettings {
+        floating: bool,
+    },
     RescanApps,
     SortAppsAz,
     ResetLayoutOrder,
     AppDidHide,
     Quit,
+    ThemesLoaded(ThemeRegistry),
     AppsScanned(Vec<GridItem>),
     IconsDecoded {
         generation: u64,
@@ -158,7 +156,6 @@ pub struct AppAreaApp {
     icon_upload_generation: u64,
     latest_icon_gen: Arc<AtomicU64>,
     pending_offpage_icons: VecDeque<DecodedIcon>,
-    uploaded_app_ids: HashSet<String>,
     active_launch_handle: Option<LaunchedAppHandle>,
     active_launch_cancel: Option<Arc<AtomicBool>>,
     cached_auto_backdrop: bool,
@@ -198,7 +195,6 @@ impl AppAreaApp {
         proxy: EventLoopProxy<UserEvent>,
     ) -> Self {
         let layout_state = LayoutState::load_or_default(&paths.layout_path());
-        let themes = ThemeRegistry::load_with_custom_dir(Some(&paths.custom_themes_dir()));
         let backend = create_backend(options.use_mock_apps);
         backend.configure_process_policy(settings.show_dock_icon);
 
@@ -210,12 +206,10 @@ impl AppAreaApp {
         }
         let audio = AudioEngine::spawn(audio_dirs, AudioConfig::from(&settings));
 
-        let icon_cache = Arc::new(IconPackCache::open(&paths.cache_dir));
         let latest_icon_gen = Arc::new(AtomicU64::new(1));
         let io_tx = spawn_io_worker(
             paths.clone(),
             backend.clone(),
-            icon_cache,
             latest_icon_gen.clone(),
             proxy.clone(),
         );
@@ -247,16 +241,19 @@ impl AppAreaApp {
             settings.show_menu_bar_icon,
             settings.colorful_menu_bar_icon,
             move |action| {
-            let ev = match action {
-                TrayAction::ToggleLauncher => UserEvent::ToggleLauncher,
-                TrayAction::OpenSettingsStandalone => UserEvent::OpenSettings { floating: false },
-                TrayAction::RescanApps => UserEvent::RescanApps,
-                TrayAction::SortAppsAz => UserEvent::SortAppsAz,
-                TrayAction::ResetLayoutOrder => UserEvent::ResetLayoutOrder,
-                TrayAction::Quit => UserEvent::Quit,
-            };
-            let _ = tray_proxy.send_event(ev);
-        });
+                let ev = match action {
+                    TrayAction::ToggleLauncher => UserEvent::ToggleLauncher,
+                    TrayAction::OpenSettingsStandalone => {
+                        UserEvent::OpenSettings { floating: false }
+                    }
+                    TrayAction::RescanApps => UserEvent::RescanApps,
+                    TrayAction::SortAppsAz => UserEvent::SortAppsAz,
+                    TrayAction::ResetLayoutOrder => UserEvent::ResetLayoutOrder,
+                    TrayAction::Quit => UserEvent::Quit,
+                };
+                let _ = tray_proxy.send_event(ev);
+            },
+        );
 
         // Wire macOS Dock icon, right-click Dock menu, and Dock click-to-toggle into EventLoopProxy
         let dock_proxy = proxy.clone();
@@ -280,7 +277,8 @@ impl AppAreaApp {
 
         // Cold-start instant load from `<cache_dir>/apps_cache.json` (< 1 ms)
         let mut physics = VitaPhysicsEngine::new();
-        physics.set_default_folder_prefix(L10n::new(settings.language).folder_default_name_prefix());
+        physics
+            .set_default_folder_prefix(L10n::new(settings.language).folder_default_name_prefix());
         if !options.use_mock_apps
             && let Some(cached_apps) = load_apps_cache(&paths.apps_cache_path())
         {
@@ -299,7 +297,7 @@ impl AppAreaApp {
             proxy,
             settings,
             layout_state,
-            themes,
+            themes: ThemeRegistry::default(),
             physics,
             input_router: InputRouter::new(),
             audio,
@@ -319,7 +317,6 @@ impl AppAreaApp {
             icon_upload_generation: 1,
             latest_icon_gen,
             pending_offpage_icons: VecDeque::new(),
-            uploaded_app_ids: HashSet::new(),
             active_launch_handle: None,
             active_launch_cancel: None,
             cached_auto_backdrop,
@@ -630,12 +627,7 @@ impl AppAreaApp {
 
         let Some(gpu) = &self.gpu else { return };
         let l10n = L10n::new(self.settings.language);
-        match SettingsWindow::open(
-            event_loop,
-            gpu,
-            l10n,
-            floating && self.launcher_visible,
-        ) {
+        match SettingsWindow::open(event_loop, gpu, l10n, floating && self.launcher_visible) {
             Ok(sw) => {
                 self.backend
                     .configure_settings_window(&sw.window, sw.floating_above_launcher);
@@ -665,12 +657,13 @@ impl AppAreaApp {
             &self.physics.items,
             self.settings.grid_spec().items_per_page(),
         );
-        if all_apps.is_empty() {
-            return;
-        }
+        self.pending_offpage_icons.clear();
         self.icon_upload_generation = self.icon_upload_generation.wrapping_add(1);
         self.latest_icon_gen
             .store(self.icon_upload_generation, Ordering::Release);
+        if all_apps.is_empty() {
+            return;
+        }
         let _ = self.io_tx.try_send(IoJob::PrewarmIcons {
             apps: all_apps,
             priority_count,
@@ -692,16 +685,11 @@ impl AppAreaApp {
             .pending_offpage_icons
             .len()
             .min(MAX_OFFPAGE_UPLOADS_PER_FRAME);
-        let mut batch = Vec::with_capacity(count);
-        for _ in 0..count {
-            if let Some(icon) = self.pending_offpage_icons.pop_front() {
-                self.uploaded_app_ids.insert(icon.app_id.clone());
-                batch.push(icon);
-            }
-        }
+        let batch = &self.pending_offpage_icons.make_contiguous()[..count];
         launcher
             .renderer
-            .upload_icons(&gpu.device, &gpu.queue, &batch);
+            .upload_icons(&gpu.device, &gpu.queue, batch);
+        self.pending_offpage_icons.drain(..count);
     }
 
     fn render_launcher_frame(&mut self, event_loop: &ActiveEventLoop, dt_override: f64) {
@@ -843,7 +831,10 @@ impl AppAreaApp {
                         cancel.store(true, Ordering::Relaxed);
                     }
                     self.active_launch_handle = None;
-                    if self.launcher_visible && !self.physics.is_dismissing && !self.physics.is_hidden {
+                    if self.launcher_visible
+                        && !self.physics.is_dismissing
+                        && !self.physics.is_hidden
+                    {
                         self.audio.on_board_fade_restored();
                     }
                 }
@@ -914,6 +905,14 @@ impl AppAreaApp {
         }
     }
 
+    fn request_launcher_redraw(&self) {
+        if self.launcher_visible
+            && let Some(launcher) = &self.launcher
+        {
+            launcher.window.request_redraw();
+        }
+    }
+
     fn update_control_flow(&self, event_loop: &ActiveEventLoop) {
         if self.launcher_visible {
             event_loop.set_control_flow(ControlFlow::Poll);
@@ -970,15 +969,19 @@ impl ApplicationHandler<UserEvent> for AppAreaApp {
                 event_loop.exit();
             }
 
+            UserEvent::ThemesLoaded(themes) => {
+                self.themes = themes;
+                if let Some(settings) = &self.settings_win {
+                    settings.window.request_redraw();
+                }
+                self.request_launcher_redraw();
+            }
+
             UserEvent::AppsScanned(reconciled) => {
                 info!("Scanned & reconciled {} grid items", reconciled.len());
                 self.physics.queue_or_apply_grid_items(reconciled);
                 self.trigger_icon_prewarm();
-                if self.launcher_visible
-                    && let Some(launcher) = &self.launcher
-                {
-                    launcher.window.request_redraw();
-                }
+                self.request_launcher_redraw();
             }
 
             UserEvent::IconsDecoded {
@@ -989,25 +992,18 @@ impl ApplicationHandler<UserEvent> for AppAreaApp {
                 if generation != self.icon_upload_generation {
                     return;
                 }
-                if is_page0 {
-                    // Upload entire Page 0 immediately in one batched mipmap encoder
-                    if let (Some(gpu), Some(launcher)) = (&self.gpu, &mut self.launcher) {
-                        for ic in &icons {
-                            self.uploaded_app_ids.insert(ic.app_id.clone());
-                        }
-                        launcher
-                            .renderer
-                            .upload_icons(&gpu.device, &gpu.queue, &icons);
-                        if self.launcher_visible {
-                            launcher.window.request_redraw();
-                        }
-                    }
-                } else {
-                    // Queue off-page icons to obey strict max-6-per-frame upload budget
-                    for ic in icons {
-                        if !self.uploaded_app_ids.contains(&ic.app_id) {
-                            self.pending_offpage_icons.push_back(ic);
-                        }
+                if let (Some(gpu), Some(launcher)) = (&self.gpu, &mut self.launcher) {
+                    let renderer = &mut launcher.renderer;
+                    if is_page0 {
+                        renderer.upload_icons(&gpu.device, &gpu.queue, &icons);
+                        self.request_launcher_redraw();
+                    } else {
+                        // Only the texture array knows which layers have been evicted.
+                        self.pending_offpage_icons.extend(
+                            icons
+                                .into_iter()
+                                .filter(|icon| !renderer.icon_array.has_icon(&icon.app_id)),
+                        );
                     }
                 }
             }
@@ -1061,50 +1057,35 @@ impl ApplicationHandler<UserEvent> for AppAreaApp {
                     return;
                 }
                 WindowEvent::RedrawRequested => {
-                    let mut settings_changed = false;
-                    let mut cmds = Vec::new();
-                    if let (Some(gpu), Some(sw)) = (&self.gpu, &mut self.settings_win) {
-                        let (changed, c) = sw.render(gpu, &mut self.settings, &self.themes);
-                        settings_changed = changed;
-                        cmds = c;
-                    }
+                    let (Some(gpu), Some(sw)) = (&self.gpu, &mut self.settings_win) else {
+                        return;
+                    };
+                    let (settings_changed, cmds) = sw.render(gpu, &mut self.settings, &self.themes);
                     if settings_changed {
+                        let l10n = L10n::new(self.settings.language);
                         self.settings_save_deadline = Some(Instant::now() + SETTINGS_SAVE_DEBOUNCE);
                         self.audio.update_config(AudioConfig::from(&self.settings));
-                        self.physics.set_default_folder_prefix(
-                            L10n::new(self.settings.language).folder_default_name_prefix(),
-                        );
+                        self.physics
+                            .set_default_folder_prefix(l10n.folder_default_name_prefix());
                         if let Some(tray) = &mut self.tray {
-                            tray.refresh_labels(
-                                L10n::new(self.settings.language),
-                                self.launcher_visible,
-                            );
+                            tray.refresh_labels(l10n, self.launcher_visible);
                             tray.apply_appearance(
                                 self.settings.show_menu_bar_icon,
                                 self.settings.colorful_menu_bar_icon,
                             );
                         }
                         if let Some(dock) = &mut self.dock {
-                            dock.refresh_labels(
-                                L10n::new(self.settings.language),
-                                self.launcher_visible,
-                            );
+                            dock.refresh_labels(l10n, self.launcher_visible);
                             dock.set_visible(self.settings.show_dock_icon);
                         }
                         if self.settings.auto_backdrop_fill != self.cached_auto_backdrop {
                             self.cached_auto_backdrop = self.settings.auto_backdrop_fill;
-                            self.uploaded_app_ids.clear();
-                            self.pending_offpage_icons.clear();
                             if let Some(launcher) = &mut self.launcher {
                                 launcher.renderer.icon_array.clear_all_icons();
                             }
                             self.trigger_icon_prewarm();
                         }
-                        if self.launcher_visible
-                            && let Some(launcher) = &self.launcher
-                        {
-                            launcher.window.request_redraw();
-                        }
+                        self.request_launcher_redraw();
                     }
                     if !cmds.is_empty() {
                         self.handle_settings_commands(event_loop, cmds);
@@ -1368,11 +1349,7 @@ impl ApplicationHandler<UserEvent> for AppAreaApp {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.flush_debounced_settings(false);
-        if self.launcher_visible
-            && let Some(launcher) = &self.launcher
-        {
-            launcher.window.request_redraw();
-        }
+        self.request_launcher_redraw();
         self.update_control_flow(event_loop);
     }
 
@@ -1399,8 +1376,12 @@ impl ApplicationHandler<UserEvent> for AppAreaApp {
 
 fn stamp_native_touch_time(ev: RawInputEvent, time_secs: f64) -> RawInputEvent {
     match ev {
-        RawInputEvent::NativeTouchTap { pos, .. } => RawInputEvent::NativeTouchTap { pos, time_secs },
-        RawInputEvent::NativeTouchPan { pos, delta, phase, .. } => RawInputEvent::NativeTouchPan {
+        RawInputEvent::NativeTouchTap { pos, .. } => {
+            RawInputEvent::NativeTouchTap { pos, time_secs }
+        }
+        RawInputEvent::NativeTouchPan {
+            pos, delta, phase, ..
+        } => RawInputEvent::NativeTouchPan {
             pos,
             delta,
             phase,
@@ -1456,11 +1437,7 @@ fn map_nav_key(logical: &Key, physical: PhysicalKey, shift: bool) -> Option<NavK
     }
 }
 
-fn map_title_edit_keys(
-    logical: &Key,
-    text: Option<&str>,
-    cmd_or_ctrl: bool,
-) -> Vec<TitleEditKey> {
+fn map_title_edit_keys(logical: &Key, text: Option<&str>, cmd_or_ctrl: bool) -> Vec<TitleEditKey> {
     match logical {
         Key::Named(NamedKey::Enter) => return vec![TitleEditKey::Confirm],
         Key::Named(NamedKey::Escape) => return vec![TitleEditKey::Cancel],
@@ -1497,7 +1474,6 @@ fn map_title_edit_keys(
 fn spawn_io_worker(
     paths: AppPaths,
     backend: Arc<dyn PlatformBackend>,
-    icon_cache: Arc<IconPackCache>,
     latest_icon_gen: Arc<AtomicU64>,
     proxy: EventLoopProxy<UserEvent>,
 ) -> Sender<IoJob> {
@@ -1505,6 +1481,9 @@ fn spawn_io_worker(
     let _ = std::thread::Builder::new()
         .name("apparea-io".to_owned())
         .spawn(move || {
+            let themes = ThemeRegistry::load_with_custom_dir(Some(&paths.custom_themes_dir()));
+            let _ = proxy.send_event(UserEvent::ThemesLoaded(themes));
+            let icon_cache = IconPackCache::open(&paths.cache_dir);
             while let Ok(job) = rx.recv() {
                 match job {
                     IoJob::SaveSettings(settings) => {
@@ -1556,8 +1535,12 @@ fn spawn_io_worker(
                             if latest_icon_gen.load(Ordering::Acquire) != generation {
                                 break;
                             }
-                            let (icons, writes) =
-                                decode_or_extract_batch(chunk, auto_backdrop, &backend, &icon_cache);
+                            let (icons, writes) = decode_or_extract_batch(
+                                chunk,
+                                auto_backdrop,
+                                &backend,
+                                &icon_cache,
+                            );
                             wave2_writes.extend(writes);
                             let _ = proxy.send_event(UserEvent::IconsDecoded {
                                 generation,
@@ -1622,49 +1605,27 @@ fn decode_or_extract_batch(
     apps: &[AppEntry],
     auto_backdrop: bool,
     backend: &Arc<dyn PlatformBackend>,
-    icon_cache: &Arc<IconPackCache>,
+    icon_cache: &IconPackCache,
 ) -> (Vec<DecodedIcon>, Vec<IconWriteItem>) {
     let requests: Vec<(String, String, u64)> = apps
         .iter()
         .map(|a| (a.id.clone(), a.exec_path.clone(), a.mtime_ns))
         .collect();
     let mut results = icon_cache.get_batch_parallel(&requests, auto_backdrop);
-    let hit_ids: HashSet<String> = results.iter().map(|i| i.app_id.clone()).collect();
-
-    let misses: Vec<&AppEntry> = apps.iter().filter(|a| !hit_ids.contains(&a.id)).collect();
-    if misses.is_empty() {
+    let hit_ids: HashSet<_> = results.iter().map(|icon| icon.app_id.as_str()).collect();
+    if hit_ids.len() == apps.len() {
         return (results, Vec::new());
     }
 
-    let extracted: Vec<(DecodedIcon, IconWriteItem)> = misses
+    let (icons, writes): (Vec<_>, Vec<_>) = apps
         .par_iter()
+        .filter(|app| !hit_ids.contains(app.id.as_str()))
         .map(|app| {
-            let raw = backend
-                .extract_icon_rgba8(app)
-                .unwrap_or_else(|| generate_monogram_icon(&app.name, &app.id));
-            let flags = analyze_straight_rgba(&raw);
-            let adapted = apply_smart_backdrop(&raw, flags, auto_backdrop);
-            let decoded = DecodedIcon {
-                app_id: app.id.clone(),
-                rgba8: adapted.clone(),
-                flags,
-            };
-            let write_item = IconWriteItem {
-                app_id: app.id.clone(),
-                exec_path: app.exec_path.clone(),
-                auto_backdrop,
-                mtime_ns: app.mtime_ns,
-                adapted_rgba8: adapted,
-                flags,
-            };
-            (decoded, write_item)
+            let icon = DecodedIcon::from_raw(app, backend.extract_icon_rgba8(app), auto_backdrop);
+            let write = icon.clone().into_write_item(app, auto_backdrop);
+            (icon, write)
         })
-        .collect();
-
-    let mut writes = Vec::with_capacity(extracted.len());
-    for (dec, wr) in extracted {
-        results.push(dec);
-        writes.push(wr);
-    }
+        .unzip();
+    results.extend(icons);
     (results, writes)
 }

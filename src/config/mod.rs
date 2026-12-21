@@ -88,6 +88,14 @@ pub enum GridItem {
 
 impl GridItem {
     #[must_use]
+    pub fn apps(&self) -> &[AppEntry] {
+        match self {
+            Self::App(app) => std::slice::from_ref(app),
+            Self::Folder(folder) => &folder.apps,
+        }
+    }
+
+    #[must_use]
     pub fn id(&self) -> &str {
         match self {
             Self::App(app) => &app.id,
@@ -269,11 +277,8 @@ pub fn reconcile_grid_layout(layout: &LayoutState, scanned: Vec<AppEntry>) -> Ve
         by_id.entry(app.id.clone()).or_insert(app);
     }
 
-    let folder_map: HashMap<&str, &FolderRecord> = layout
-        .folders
-        .iter()
-        .map(|f| (f.id.as_str(), f))
-        .collect();
+    let folder_map: HashMap<&str, &FolderRecord> =
+        layout.folders.iter().map(|f| (f.id.as_str(), f)).collect();
 
     let mut ordered: Vec<GridItem> = Vec::with_capacity(by_id.len());
     let mut seen_apps: HashSet<String> = HashSet::with_capacity(by_id.len());
@@ -347,29 +352,16 @@ pub fn prioritized_apps_for_prewarm(
     grid_items: &[GridItem],
     items_per_page: usize,
 ) -> (Vec<AppEntry>, usize) {
-    let mut apps = Vec::new();
-    let mut priority_count = 0usize;
-    let page0_slots = items_per_page.max(1);
-
-    for (idx, item) in grid_items.iter().enumerate() {
-        let is_page0 = idx < page0_slots;
-        match item {
-            GridItem::App(app) => {
-                apps.push(app.clone());
-                if is_page0 {
-                    priority_count += 1;
-                }
-            }
-            GridItem::Folder(folder) => {
-                for app in &folder.apps {
-                    apps.push(app.clone());
-                    if is_page0 {
-                        priority_count += 1;
-                    }
-                }
-            }
-        }
-    }
+    let priority_count = grid_items
+        .iter()
+        .take(items_per_page.max(1))
+        .map(|item| item.apps().len())
+        .sum();
+    let apps = grid_items
+        .iter()
+        .flat_map(GridItem::apps)
+        .cloned()
+        .collect();
     (apps, priority_count)
 }
 
@@ -553,6 +545,17 @@ mod tests {
             }),
             GridItem::App(mk_app("three", "Three")),
         ];
+        let (apps, priority) = prioritized_apps_for_prewarm(&items, 1);
+        assert_eq!(priority, 2);
+        assert_eq!(
+            apps,
+            [
+                mk_app("one", "One"),
+                mk_app("two", "Two"),
+                mk_app("three", "Three")
+            ]
+        );
+
         let layout = LayoutState::from_grid_items(&items, 2);
         layout.save_atomic(&path).expect("save");
         let loaded = LayoutState::load_or_default(&path);

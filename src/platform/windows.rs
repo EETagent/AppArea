@@ -14,8 +14,8 @@ use windows::Win32::Graphics::Gdi::{
     DeleteObject, GetDIBits,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_INBOUND,
-    ReadFile, WriteFile,
+    CreateFileW, FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_INBOUND, ReadFile,
+    WriteFile,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
@@ -27,9 +27,10 @@ use windows::Win32::System::Pipes::{
 };
 use windows::Win32::UI::Shell::{
     AO_NONE, ApplicationActivationManager, BHID_EnumItems, FOLDERID_AppsFolder,
-    IApplicationActivationManager, IEnumShellItems, IShellItem, IShellItem2, IShellItemImageFactory,
-    SHCreateItemFromParsingName, SHGetKnownFolderItem, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
-    SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY, ShellExecuteW,
+    IApplicationActivationManager, IEnumShellItems, IShellItem, IShellItem2,
+    IShellItemImageFactory, SHCreateItemFromParsingName, SHGetKnownFolderItem,
+    SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
+    ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongW,
@@ -101,7 +102,9 @@ impl WindowsBackend {
 
         if let Ok(folder) = folder_res {
             // SAFETY: Binding `BHID_EnumItems` enumerator on valid `IShellItem`.
-            if let Ok(enum_items) = unsafe { folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) } {
+            if let Ok(enum_items) =
+                unsafe { folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) }
+            {
                 let mut fetched = 0_u32;
                 loop {
                     let mut arr: [Option<IShellItem>; 1] = [None];
@@ -117,9 +120,8 @@ impl WindowsBackend {
                     let name = unsafe { item.GetDisplayName(SIGDN_NORMALDISPLAY).ok() }
                         .and_then(pwstr_to_string_and_free);
                     // SAFETY: Querying parsing name on valid COM `IShellItem`; freed via `CoTaskMemFree`.
-                    let parsing =
-                        unsafe { item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING).ok() }
-                            .and_then(pwstr_to_string_and_free);
+                    let parsing = unsafe { item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING).ok() }
+                        .and_then(pwstr_to_string_and_free);
                     let aumid = item.cast::<IShellItem2>().ok().and_then(|item2| {
                         // SAFETY: Valid `IShellItem2` querying `PKEY_AppUserModel_ID`; freed via `CoTaskMemFree`.
                         unsafe { item2.GetString(&PKEY_APP_USER_MODEL_ID).ok() }
@@ -487,20 +489,20 @@ impl PlatformBackend for WindowsBackend {
         // SAFETY: Updating extended window styles and disabling Win32 touch flicks/press-and-hold rings on our owned HWND.
         unsafe {
             let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-            let desired = ex
-                | WS_EX_TOPMOST.0
-                | WS_EX_TOOLWINDOW.0
-                | WS_EX_NOREDIRECTIONBITMAP.0;
+            let desired = ex | WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOREDIRECTIONBITMAP.0;
             let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, desired as i32);
 
             let prop_name: Vec<u16> = OsStr::new("MicrosoftTabletPenServiceProperty")
                 .encode_wide()
                 .chain(std::iter::once(0))
                 .collect();
-            let flags = TABLET_DISABLE_PRESSANDHOLD
-                | TABLET_DISABLE_PENTAPFEEDBACK
-                | TABLET_DISABLE_FLICKS;
-            let _ = SetPropW(hwnd, PCWSTR(prop_name.as_ptr()), Some(HANDLE(flags as *mut core::ffi::c_void)));
+            let flags =
+                TABLET_DISABLE_PRESSANDHOLD | TABLET_DISABLE_PENTAPFEEDBACK | TABLET_DISABLE_FLICKS;
+            let _ = SetPropW(
+                hwnd,
+                PCWSTR(prop_name.as_ptr()),
+                Some(HANDLE(flags as *mut core::ffi::c_void)),
+            );
         }
         None
     }
@@ -515,7 +517,17 @@ impl PlatformBackend for WindowsBackend {
             HWND_NOTOPMOST
         };
         // SAFETY: Repositioning Z-order of our owned Settings HWND.
-        let _ = unsafe { SetWindowPos(hwnd, Some(insert_after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE) };
+        let _ = unsafe {
+            SetWindowPos(
+                hwnd,
+                Some(insert_after),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE,
+            )
+        };
     }
 
     fn present_launcher_window(&self, window: &Window) {
@@ -523,7 +535,15 @@ impl PlatformBackend for WindowsBackend {
         if let Some(hwnd) = Self::hwnd_from_window(window) {
             // SAFETY: Bringing owned overlay HWND to topmost Z-order.
             let _ = unsafe {
-                SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE)
+                SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE,
+                )
             };
             // SAFETY: Focusing owned overlay HWND.
             let _ = unsafe { SetForegroundWindow(hwnd) };
@@ -604,41 +624,45 @@ where
     let pipe_name = windows_pipe_name();
     std::thread::Builder::new()
         .name("apparea-ipc".to_owned())
-        .spawn(move || loop {
-            // SAFETY: Creating inbound local named pipe instance for single-instance commands.
-            let pipe = unsafe {
-                CreateNamedPipeW(
-                    &pipe_name,
-                    PIPE_ACCESS_INBOUND,
-                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                    4,
-                    512,
-                    512,
-                    0,
-                    None,
-                )
-            };
-            if pipe.is_invalid() {
-                break;
-            }
-            // SAFETY: Waiting for client connection on valid named pipe handle.
-            let _ = unsafe { ConnectNamedPipe(pipe, None) };
-            let mut buf = [0_u8; 64];
-            let mut read_bytes = 0_u32;
-            // SAFETY: Reading command bytes into stack buffer.
-            if unsafe { ReadFile(pipe, Some(&mut buf), Some(&raw mut read_bytes), None) }.is_ok() {
-                if let Ok(text) = std::str::from_utf8(&buf[..read_bytes as usize]) {
-                    match text.trim() {
-                        "toggle" => on_command(IpcCommand::Toggle),
-                        "settings" => on_command(IpcCommand::OpenSettings),
-                        "quit" => on_command(IpcCommand::Quit),
-                        _ => {}
+        .spawn(move || {
+            loop {
+                // SAFETY: Creating inbound local named pipe instance for single-instance commands.
+                let pipe = unsafe {
+                    CreateNamedPipeW(
+                        &pipe_name,
+                        PIPE_ACCESS_INBOUND,
+                        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                        4,
+                        512,
+                        512,
+                        0,
+                        None,
+                    )
+                };
+                if pipe.is_invalid() {
+                    break;
+                }
+                // SAFETY: Waiting for client connection on valid named pipe handle.
+                let _ = unsafe { ConnectNamedPipe(pipe, None) };
+                let mut buf = [0_u8; 64];
+                let mut read_bytes = 0_u32;
+                // SAFETY: Reading command bytes into stack buffer.
+                if unsafe { ReadFile(pipe, Some(&mut buf), Some(&raw mut read_bytes), None) }
+                    .is_ok()
+                {
+                    if let Ok(text) = std::str::from_utf8(&buf[..read_bytes as usize]) {
+                        match text.trim() {
+                            "toggle" => on_command(IpcCommand::Toggle),
+                            "settings" => on_command(IpcCommand::OpenSettings),
+                            "quit" => on_command(IpcCommand::Quit),
+                            _ => {}
+                        }
                     }
                 }
+                // SAFETY: Disconnecting and closing server pipe instance.
+                let _ = unsafe { DisconnectNamedPipe(pipe) };
+                let _ = unsafe { windows::Win32::Foundation::CloseHandle(pipe) };
             }
-            // SAFETY: Disconnecting and closing server pipe instance.
-            let _ = unsafe { DisconnectNamedPipe(pipe) };
-            let _ = unsafe { windows::Win32::Foundation::CloseHandle(pipe) };
         })
         .ok()?;
     Some(())

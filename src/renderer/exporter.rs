@@ -10,9 +10,7 @@ use wgpu::{
     TextureUsages, TextureViewDescriptor,
 };
 
-use crate::cache::icon_pack::{
-    DecodedIcon, analyze_straight_rgba, apply_smart_backdrop, generate_monogram_icon,
-};
+use crate::cache::icon_pack::DecodedIcon;
 use crate::config::settings::{GridPattern, VitaSettings};
 use crate::config::themes::ThemeRegistry;
 use crate::config::{AppEntry, FolderEntry, GridItem};
@@ -60,18 +58,7 @@ impl HeadlessExporter {
     ) {
         let icons: Vec<DecodedIcon> = apps
             .iter()
-            .map(|app| {
-                let raw = backend
-                    .extract_icon_rgba8(app)
-                    .unwrap_or_else(|| generate_monogram_icon(&app.name, &app.id));
-                let flags = analyze_straight_rgba(&raw);
-                let adapted = apply_smart_backdrop(&raw, flags, auto_backdrop);
-                DecodedIcon {
-                    app_id: app.id.clone(),
-                    rgba8: adapted,
-                    flags,
-                }
-            })
+            .map(|app| DecodedIcon::from_raw(app, backend.extract_icon_rgba8(app), auto_backdrop))
             .collect();
         self.renderer
             .upload_icons(&self.gpu.device, &self.gpu.queue, &icons);
@@ -217,19 +204,17 @@ impl HeadlessExporter {
         backend: &Arc<dyn PlatformBackend>,
         theme_id: &str,
     ) -> Result<Vec<String>, RendererError> {
-        fs::create_dir_all(out_dir).map_err(|e| RendererError::Export(e.to_string()))?;
         let apps = backend.scan_applications();
         let mut settings = VitaSettings::default();
         theme_id.clone_into(&mut settings.wave_theme_id);
-        let themes = ThemeRegistry::default();
         self.load_icons_from_backend(backend, &apps, settings.auto_backdrop_fill);
 
         let mut engine = VitaPhysicsEngine::new();
         engine.set_apps(apps);
-        let vp = Size2::new(1280.0, 720.0);
+        let vp = SHOWCASE_SIZE;
+        let mut showcase = Showcase::new(self, out_dir);
 
         let angles_deg = [0.0_f64, 35.0, 90.0, 150.0, 180.0];
-        let mut files = Vec::new();
         for deg in angles_deg {
             let rad = deg.to_radians();
             engine.force_launch_preview(
@@ -245,11 +230,9 @@ impl HeadlessExporter {
                 &settings,
             );
             let filename = format!("turntable_{:03}deg.png", deg as u32);
-            let out_path = out_dir.join(&filename);
-            self.render_to_png(&out_path, 1280, 720, 1.0, &engine, &settings, &themes)?;
-            files.push(filename);
+            showcase.save(filename, &engine, &settings)?;
         }
-        Ok(files)
+        Ok(showcase.files)
     }
 
     /// Exports a curated suite of verification frames (steady grid, 3D scroll tilt, wait-spin launch,
@@ -259,46 +242,26 @@ impl HeadlessExporter {
         out_dir: &Path,
         backend: &Arc<dyn PlatformBackend>,
     ) -> Result<Vec<String>, RendererError> {
-        fs::create_dir_all(out_dir).map_err(|e| RendererError::Export(e.to_string()))?;
         let apps = backend.scan_applications();
         let mut settings = VitaSettings::default();
-        let themes = ThemeRegistry::default();
         self.load_icons_from_backend(backend, &apps, settings.auto_backdrop_fill);
 
         let mut engine = VitaPhysicsEngine::new();
         engine.set_apps(apps);
-        let vp = Size2::new(1280.0, 720.0);
-        let mut exported = Vec::new();
+        let vp = SHOWCASE_SIZE;
+        let mut showcase = Showcase::new(self, out_dir);
 
         // 1. Steady-state 4-5-4-5-4 Vita Blue grid
         engine.snap_to_steady_state(0, vp, &settings);
         engine.step(0.016, vp, &settings);
-        self.render_to_png(
-            &out_dir.join("01_steady_vita_blue.png"),
-            1280,
-            720,
-            1.0,
-            &engine,
-            &settings,
-            &themes,
-        )?;
-        exported.push("01_steady_vita_blue.png".to_owned());
+        showcase.save("01_steady_vita_blue.png", &engine, &settings)?;
 
         // 2. Active 3D pendulum page scroll tilt
         engine.step_page(1, vp, &settings);
         for _ in 0..8 {
             engine.step(1.0 / 60.0, vp, &settings);
         }
-        self.render_to_png(
-            &out_dir.join("02_scroll_3d_tilt.png"),
-            1280,
-            720,
-            1.0,
-            &engine,
-            &settings,
-            &themes,
-        )?;
-        exported.push("02_scroll_3d_tilt.png".to_owned());
+        showcase.save("02_scroll_3d_tilt.png", &engine, &settings)?;
 
         // 3. Hover wobble + neighbor ripple push on Sakura Pink
         "sakura_pink".clone_into(&mut settings.wave_theme_id);
@@ -313,16 +276,7 @@ impl HeadlessExporter {
         for _ in 0..10 {
             engine.step(1.0 / 60.0, vp, &settings);
         }
-        self.render_to_png(
-            &out_dir.join("03_hover_sakura_pink.png"),
-            1280,
-            720,
-            1.0,
-            &engine,
-            &settings,
-            &themes,
-        )?;
-        exported.push("03_hover_sakura_pink.png".to_owned());
+        showcase.save("03_hover_sakura_pink.png", &engine, &settings)?;
 
         // 4. 15-Shell Zoom-Blur Fly-Out Launch Burst
         "emerald_green".clone_into(&mut settings.wave_theme_id);
@@ -336,33 +290,15 @@ impl HeadlessExporter {
             vp,
             &settings,
         );
-        self.render_to_png(
-            &out_dir.join("04_launch_15shell_burst.png"),
-            1280,
-            720,
-            1.0,
-            &engine,
-            &settings,
-            &themes,
-        )?;
-        exported.push("04_launch_15shell_burst.png".to_owned());
+        showcase.save("04_launch_15shell_burst.png", &engine, &settings)?;
 
         // 5. Classic psp2wpp theme showcase (Cosmic Gold)
         "cosmic_gold".clone_into(&mut settings.wave_theme_id);
         engine.snap_to_steady_state(0, vp, &settings);
         engine.step(0.016, vp, &settings);
-        self.render_to_png(
-            &out_dir.join("05_psp2wpp_cosmic_gold.png"),
-            1280,
-            720,
-            1.0,
-            &engine,
-            &settings,
-            &themes,
-        )?;
-        exported.push("05_psp2wpp_cosmic_gold.png".to_owned());
+        showcase.save("05_psp2wpp_cosmic_gold.png", &engine, &settings)?;
 
-        Ok(exported)
+        Ok(showcase.files)
     }
 
     /// Exports 5 authentic PS Vita folder & Edit Mode verification frames (1280x720) matching
@@ -373,102 +309,38 @@ impl HeadlessExporter {
         out_dir: &Path,
         backend: &Arc<dyn PlatformBackend>,
     ) -> Result<Vec<String>, RendererError> {
-        fs::create_dir_all(out_dir).map_err(|e| RendererError::Export(e.to_string()))?;
         let apps = backend.scan_applications();
         let mut settings = VitaSettings {
             grid_pattern: GridPattern::VitaClassic10,
             ..VitaSettings::default()
         };
-        let themes = ThemeRegistry::default();
         self.load_icons_from_backend(backend, &apps, settings.auto_backdrop_fill);
 
-        let vp = Size2::new(1280.0, 720.0);
-        let mut exported = Vec::new();
+        let vp = SHOWCASE_SIZE;
+        let mut showcase = Showcase::new(self, out_dir);
 
-        // Helper to pick slices safely with wrap-around when fewer apps exist
-        let pick_apps = |start: usize, count: usize| -> Vec<AppEntry> {
-            (0..count)
-                .map(|i| apps[(start + i) % apps.len()].clone())
-                .collect()
-        };
-
-        // 1. Closed PS Vita folders on classic 3-4-3 home grid (ref Screenshot 1)
-        let closed_items = vec![
-            GridItem::Folder(FolderEntry {
-                id: "folder:1".to_owned(),
-                name: "Full Games".to_owned(),
-                apps: pick_apps(0, 10),
-            }),
-            GridItem::Folder(FolderEntry {
-                id: "folder:2".to_owned(),
-                name: "More Full Games".to_owned(),
-                apps: pick_apps(10, 10),
-            }),
-            GridItem::Folder(FolderEntry {
-                id: "folder:3".to_owned(),
-                name: "Even More Full Games".to_owned(),
-                apps: pick_apps(20, 10),
-            }),
-            GridItem::Folder(FolderEntry {
-                id: "folder:4".to_owned(),
-                name: "Favorites".to_owned(),
-                apps: pick_apps(5, 8),
-            }),
-            GridItem::Folder(FolderEntry {
-                id: "folder:5".to_owned(),
-                name: "Indie Gems".to_owned(),
-                apps: pick_apps(15, 10),
-            }),
-            GridItem::Folder(FolderEntry {
-                id: "folder:6".to_owned(),
-                name: "Dev Tools".to_owned(),
-                apps: pick_apps(25, 10),
-            }),
-            GridItem::Folder(FolderEntry {
-                id: "folder:7".to_owned(),
-                name: "Media Suite".to_owned(),
-                apps: pick_apps(30, 10),
-            }),
-            GridItem::Folder(FolderEntry {
-                id: "folder:8".to_owned(),
-                name: "Creative".to_owned(),
-                apps: pick_apps(35, 9),
-            }),
-            GridItem::Folder(FolderEntry {
-                id: "folder:9".to_owned(),
-                name: "Utilities".to_owned(),
-                apps: pick_apps(2, 6),
-            }),
-            GridItem::Folder(FolderEntry {
-                id: "folder:10".to_owned(),
-                name: "PSP Games".to_owned(),
-                apps: pick_apps(12, 3),
-            }),
-        ];
+        // 1. Closed PS Vita folders on the classic 3-4-3 home grid.
+        let closed_items = showcase_folders(&apps)?;
         let mut engine = VitaPhysicsEngine::new();
         engine.set_grid_items(closed_items);
         engine.snap_to_steady_state(0, vp, &settings);
         engine.step(0.016, vp, &settings);
-        self.render_to_png(
-            &out_dir.join("01_closed_folders_home.png"),
-            1280,
-            720,
-            1.0,
-            &engine,
-            &settings,
-            &themes,
-        )?;
-        exported.push("01_closed_folders_home.png".to_owned());
+        showcase.save("01_closed_folders_home.png", &engine, &settings)?;
 
         // 2. Opened "Favorites" giant crystal sphere in Edit Mode (ref Screenshot 2)
         let mut fav_items = vec![GridItem::Folder(FolderEntry {
             id: "folder:fav".to_owned(),
             name: "Favorites".to_owned(),
-            apps: pick_apps(0, 9),
+            apps: apps.iter().cycle().take(9).cloned().collect(),
         })];
-        for app in pick_apps(9, 9) {
-            fav_items.push(GridItem::App(app));
-        }
+        fav_items.extend(
+            apps.iter()
+                .cycle()
+                .skip(9)
+                .take(9)
+                .cloned()
+                .map(GridItem::App),
+        );
         engine.set_grid_items(fav_items);
         engine.snap_to_steady_state(0, vp, &settings);
         engine.edit_mode = true;
@@ -481,32 +353,14 @@ impl HeadlessExporter {
             home_metrics.bubble_radius,
         ));
         engine.step(0.016, vp, &settings);
-        self.render_to_png(
-            &out_dir.join("02_opened_folder_edit_mode.png"),
-            1280,
-            720,
-            1.0,
-            &engine,
-            &settings,
-            &themes,
-        )?;
-        exported.push("02_opened_folder_edit_mode.png".to_owned());
+        showcase.save("02_opened_folder_edit_mode.png", &engine, &settings)?;
 
         // 3. Home screen Edit Mode with closed "Favorites" folder + page frame + ... + Back (ref Screenshot 3)
         engine.open_folder = None;
         engine.snap_to_steady_state(0, vp, &settings);
         engine.snap_edit_mode_steady(true, vp, &settings);
         engine.step(0.016, vp, &settings);
-        self.render_to_png(
-            &out_dir.join("03_home_edit_mode.png"),
-            1280,
-            720,
-            1.0,
-            &engine,
-            &settings,
-            &themes,
-        )?;
-        exported.push("03_home_edit_mode.png".to_owned());
+        showcase.save("03_home_edit_mode.png", &engine, &settings)?;
 
         // 4. Home Edit Mode with frosted `...` popover context menu open
         let chrome = EditChromeMetrics::new(vp, &home_metrics);
@@ -528,16 +382,7 @@ impl HeadlessExporter {
             hovered_row: Some(1),
         });
         engine.step(0.016, vp, &settings);
-        self.render_to_png(
-            &out_dir.join("04_context_menu_popover.png"),
-            1280,
-            720,
-            1.0,
-            &engine,
-            &settings,
-            &themes,
-        )?;
-        exported.push("04_context_menu_popover.png".to_owned());
+        showcase.save("04_context_menu_popover.png", &engine, &settings)?;
 
         // 5. Opened folder inline rename mode on Sakura Pink theme (verifying dynamic crystal glass tint + blinking caret)
         engine.context_menu = None;
@@ -552,25 +397,103 @@ impl HeadlessExporter {
         engine.edit_mode = false;
         engine.edit_mode_alpha = 0.0;
         engine.step(0.016, vp, &settings);
-        self.render_to_png(
-            &out_dir.join("05_sakura_pink_opened_rename.png"),
-            1280,
-            720,
-            1.0,
-            &engine,
-            &settings,
-            &themes,
-        )?;
-        exported.push("05_sakura_pink_opened_rename.png".to_owned());
+        showcase.save("05_sakura_pink_opened_rename.png", &engine, &settings)?;
 
-        Ok(exported)
+        Ok(showcase.files)
     }
+}
+
+const SHOWCASE_SIZE: Size2 = Size2::new(1280.0, 720.0);
+
+struct Showcase<'a> {
+    exporter: &'a mut HeadlessExporter,
+    dir: &'a Path,
+    themes: ThemeRegistry,
+    files: Vec<String>,
+}
+
+impl<'a> Showcase<'a> {
+    fn new(exporter: &'a mut HeadlessExporter, dir: &'a Path) -> Self {
+        Self {
+            exporter,
+            dir,
+            themes: ThemeRegistry::default(),
+            files: Vec::new(),
+        }
+    }
+
+    fn save(
+        &mut self,
+        filename: impl Into<String>,
+        engine: &VitaPhysicsEngine,
+        settings: &VitaSettings,
+    ) -> Result<(), RendererError> {
+        let filename = filename.into();
+        self.exporter.render_to_png(
+            &self.dir.join(&filename),
+            SHOWCASE_SIZE.width as u32,
+            SHOWCASE_SIZE.height as u32,
+            1.0,
+            engine,
+            settings,
+            &self.themes,
+        )?;
+        self.files.push(filename);
+        Ok(())
+    }
+}
+
+fn showcase_folders(apps: &[AppEntry]) -> Result<Vec<GridItem>, RendererError> {
+    if apps.is_empty() {
+        return Err(RendererError::Export(
+            "Folder showcase requires at least one app".to_owned(),
+        ));
+    }
+    let folders = [
+        ("Full Games", 0, 10),
+        ("More Full Games", 10, 10),
+        ("Even More Full Games", 20, 10),
+        ("Favorites", 5, 8),
+        ("Indie Gems", 15, 10),
+        ("Dev Tools", 25, 10),
+        ("Media Suite", 30, 10),
+        ("Creative", 35, 9),
+        ("Utilities", 2, 6),
+        ("PSP Games", 12, 3),
+    ];
+    Ok(folders
+        .into_iter()
+        .enumerate()
+        .map(|(i, (name, start, count))| {
+            GridItem::Folder(FolderEntry {
+                id: format!("folder:{}", i + 1),
+                name: name.to_owned(),
+                apps: apps
+                    .iter()
+                    .cycle()
+                    .skip(start)
+                    .take(count)
+                    .cloned()
+                    .collect(),
+            })
+        })
+        .collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::platform::mock::MockBackend;
+
+    #[test]
+    fn folder_showcase_handles_empty_and_short_scans() {
+        assert!(showcase_folders(&[]).is_err());
+        let apps = MockBackend::new().scan_applications();
+        let grid = showcase_folders(&apps[..2]).expect("two apps");
+        let folder = grid[7].as_folder().expect("Creative folder");
+        assert_eq!(folder.apps.len(), 9);
+        assert_eq!(folder.apps[0].id, apps[1].id);
+    }
 
     #[test]
     fn all_pipelines_compile_and_render_nonempty_headless_frame() {
@@ -640,13 +563,10 @@ mod tests {
             .render_to_rgba(640, 360, 1.0, &engine, &settings, &themes)
             .expect("render edge-on + ripple frame");
         assert_eq!(rgba_edge.len(), 640 * 360 * 4);
-        let lit_edge = rgba_edge
-            .chunks_exact(4)
-            .filter(|px| px[3] > 200)
-            .count();
+        let lit_edge = rgba_edge.chunks_exact(4).filter(|px| px[3] > 200).count();
         assert!(lit_edge > 640 * 360 / 2);
 
-        // 2. 15-shell radial zoom-blur burst (exercises burst.wgsl Z-slice depth & optical parity)
+        // 2. 15-shell radial zoom-blur burst (exercises burst Z-slice depth and optical parity)
         engine.force_launch_preview(
             2,
             LaunchAnimationPhase::FlyOut {
@@ -661,10 +581,7 @@ mod tests {
             .render_to_rgba(640, 360, 1.0, &engine, &settings, &themes)
             .expect("render 15-shell burst frame");
         assert_eq!(rgba_burst.len(), 640 * 360 * 4);
-        let lit_burst = rgba_burst
-            .chunks_exact(4)
-            .filter(|px| px[3] > 200)
-            .count();
+        let lit_burst = rgba_burst.chunks_exact(4).filter(|px| px[3] > 200).count();
         assert!(lit_burst > 640 * 360 / 2);
     }
 

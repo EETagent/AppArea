@@ -1,21 +1,19 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use glyphon::{
     Attrs, Buffer, Cache, Color, Family, FontSystem, Metrics, Resolution, Shaping, SwashCache,
     TextArea, TextAtlas, TextBounds, TextRenderer, Viewport, Weight, Wrap,
 };
-use wgpu::{
-    CompareFunction, DepthBiasState, DepthStencilState, Device, MultisampleState, Queue,
-    RenderPass, StencilState, TextureFormat,
-};
+use wgpu::{CompareFunction, Device, Queue, RenderPass, TextureFormat};
 
 use crate::renderer::RendererError;
-use crate::renderer::context::{DEPTH_FORMAT, MSAA_SAMPLE_COUNT};
+use crate::renderer::context::{LAUNCHER_MSAA, launcher_depth};
 
 #[derive(Debug, Clone)]
-pub struct LabelDrawRequest {
-    pub app_id: String,
-    pub text: String,
+pub struct LabelDrawRequest<'a> {
+    pub app_id: Cow<'a, str>,
+    pub text: &'a str,
     pub center_x_px: f32,
     pub top_y_px: f32,
     pub max_width_px: f32,
@@ -57,20 +55,12 @@ impl LabelRenderer {
         let viewport = Viewport::new(device, &cache);
         let mut atlas = TextAtlas::new(device, queue, &cache, color_format);
 
-        // Mandatory attachment matching for our single 4x MSAA + Depth32Float RenderPass
-        let multisample = MultisampleState {
-            count: MSAA_SAMPLE_COUNT,
-            mask: !0,
-            alpha_to_coverage_enabled: false,
-        };
-        let depth_stencil = Some(DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(false),
-            depth_compare: Some(CompareFunction::Always),
-            stencil: StencilState::default(),
-            bias: DepthBiasState::default(),
-        });
-        let text_renderer = TextRenderer::new(&mut atlas, device, multisample, depth_stencil);
+        let text_renderer = TextRenderer::new(
+            &mut atlas,
+            device,
+            LAUNCHER_MSAA,
+            Some(launcher_depth(false, CompareFunction::Always)),
+        );
 
         Self {
             font_system,
@@ -105,7 +95,7 @@ impl LabelRenderer {
         queue: &Queue,
         width_px: u32,
         height_px: u32,
-        requests: &[LabelDrawRequest],
+        requests: &[LabelDrawRequest<'_>],
     ) -> Result<(), RendererError> {
         self.viewport.update(
             queue,
@@ -115,21 +105,6 @@ impl LabelRenderer {
             },
         );
 
-        if requests.is_empty() {
-            self.text_renderer
-                .prepare(
-                    device,
-                    queue,
-                    &mut self.font_system,
-                    &mut self.atlas,
-                    &self.viewport,
-                    std::iter::empty::<TextArea<'_>>(),
-                    &mut self.swash_cache,
-                )
-                .map_err(|e| RendererError::TextPrepare(format!("{e:?}")))?;
-            return Ok(());
-        }
-
         if self.buffers.len() > 512 {
             self.buffers.clear();
         }
@@ -138,7 +113,7 @@ impl LabelRenderer {
         for req in requests {
             let font_key = (req.font_size_px * 10.0).round() as u32;
             let max_w_key = req.max_width_px.round() as u32;
-            let needs_build = self.buffers.get(&req.app_id).is_none_or(|cached| {
+            let needs_build = self.buffers.get(req.app_id.as_ref()).is_none_or(|cached| {
                 cached.text != req.text
                     || cached.font_key != font_key
                     || cached.max_w_key != max_w_key
@@ -147,14 +122,14 @@ impl LabelRenderer {
             if needs_build {
                 let entry = build_truncated_label_buffer(
                     &mut self.font_system,
-                    &req.text,
+                    req.text,
                     req.font_size_px,
                     req.max_width_px,
                     font_key,
                     max_w_key,
                     req.bold,
                 );
-                self.buffers.insert(req.app_id.clone(), entry);
+                self.buffers.insert(req.app_id.as_ref().to_owned(), entry);
             }
         }
 
@@ -167,7 +142,7 @@ impl LabelRenderer {
             if req.alpha <= 0.01 {
                 continue;
             }
-            let Some(cached) = self.buffers.get(&req.app_id) else {
+            let Some(cached) = self.buffers.get(req.app_id.as_ref()) else {
                 continue;
             };
             let left = req.center_x_px - cached.measured_width_px * 0.5;
@@ -182,7 +157,8 @@ impl LabelRenderer {
             if req.shadow_strength > 0.05 {
                 let s = req.scale_factor.max(1.0);
                 // Layer 1: broader soft drop shadow
-                let soft_a = ((req.alpha * 0.48 * req.shadow_strength).clamp(0.0, 0.85) * 255.0) as u8;
+                let soft_a =
+                    ((req.alpha * 0.48 * req.shadow_strength).clamp(0.0, 0.85) * 255.0) as u8;
                 areas.push(TextArea {
                     buffer: &cached.buffer,
                     left,
@@ -193,7 +169,8 @@ impl LabelRenderer {
                     custom_glyphs: &[],
                 });
                 // Layer 2: tight crisp contrast halo behind glyphs for bright silk waves
-                let tight_a = ((req.alpha * 0.62 * req.shadow_strength).clamp(0.0, 0.90) * 255.0) as u8;
+                let tight_a =
+                    ((req.alpha * 0.62 * req.shadow_strength).clamp(0.0, 0.90) * 255.0) as u8;
                 areas.push(TextArea {
                     buffer: &cached.buffer,
                     left,
@@ -252,16 +229,15 @@ fn measure_single_line(
     let mut buffer = Buffer::new(font_system, Metrics::new(font_size_px, line_height));
     buffer.set_wrap(Wrap::None);
     buffer.set_size(Some(4096.0), Some(line_height * 2.0));
-    let attrs = Attrs::new()
-        .family(Family::SansSerif)
-        .weight(if bold { Weight::SEMIBOLD } else { Weight::MEDIUM });
+    let attrs = Attrs::new().family(Family::SansSerif).weight(if bold {
+        Weight::SEMIBOLD
+    } else {
+        Weight::MEDIUM
+    });
     buffer.set_text(text, &attrs, Shaping::Advanced, None);
     buffer.shape_until_scroll(font_system, false);
 
-    let width = buffer
-        .layout_runs()
-        .next()
-        .map_or(0.0, |run| run.line_w);
+    let width = buffer.layout_runs().next().map_or(0.0, |run| run.line_w);
     (buffer, width)
 }
 

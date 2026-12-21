@@ -183,11 +183,7 @@ struct BgmEnvelope {
 
 #[cfg(feature = "audio")]
 impl BgmEnvelope {
-    fn new(
-        sample_rate: u32,
-        channels: u16,
-        mode: Arc<std::sync::atomic::AtomicU8>,
-    ) -> Self {
+    fn new(sample_rate: u32, channels: u16, mode: Arc<std::sync::atomic::AtomicU8>) -> Self {
         let sr = (sample_rate as usize).max(1);
         let fade_in_frames = (sr * BGM_FADE_IN_MS / 1000).max(1);
         let fade_out_frames = (sr * BGM_FADE_OUT_MS / 1000).max(1);
@@ -356,89 +352,87 @@ fn audio_worker_loop(
         }
     };
 
-    let start_bgm_if_enabled = |out: &mut Option<ActiveOutput>,
-                                cfg: &AudioConfig,
-                                loaded: &LoadedAudioPack| {
-        if !bgm_is_audible(cfg) {
-            return;
-        }
-        let Some(bgm) = &loaded.bgm_pcm else {
-            return;
-        };
-        let ch = usize::from(bgm.channels.max(1));
-        let aligned_len = (bgm.samples.len() / ch) * ch;
-        if aligned_len == 0 {
-            return;
-        }
-        if !ensure_output(out) {
-            return;
-        }
-        let Some(active) = out.as_mut() else {
-            return;
-        };
-        if let Some(prev_mode) = active.bgm_env_mode.take() {
-            prev_mode.store(BGM_ENV_FADE_OUT_STOP, Ordering::Relaxed);
-        }
-        if let Some(old_sink) = active.bgm_sink.take() {
-            // Let any in-progress fade-out tail finish cleanly instead of hard-clipping
-            old_sink.detach();
-        }
-
-        let env_mode = Arc::new(AtomicU8::new(BGM_ENV_ACTIVE));
-        let sink = Player::connect_new(active.device_sink.mixer());
-        sink.set_volume(effective_bgm_volume(cfg, loaded));
-
-        let raw_start = loaded
-            .metadata
-            .bgm_loop_start_sample
-            .saturating_mul(ch)
-            .min(aligned_len);
-        let raw_end = loaded
-            .metadata
-            .bgm_loop_end_sample
-            .map_or(aligned_len, |s| s.saturating_mul(ch).min(aligned_len));
-        let (loop_start, loop_end) = if raw_end > raw_start {
-            (raw_start, raw_end)
-        } else {
-            (0, aligned_len)
-        };
-        let src = BgmLoopSource {
-            samples: bgm.samples.clone(),
-            cursor: 0,
-            loop_start,
-            loop_end,
-            sample_rate: bgm.sample_rate,
-            channels: bgm.channels,
-            envelope: BgmEnvelope::new(bgm.sample_rate, bgm.channels, env_mode.clone()),
-        };
-        sink.append(src);
-        sink.play();
-        active.bgm_sink = Some(sink);
-        active.bgm_env_mode = Some(env_mode);
-    };
-
-    let restore_or_start_bgm = |out: &mut Option<ActiveOutput>,
-                                cfg: &AudioConfig,
-                                loaded: &LoadedAudioPack| {
-        if !bgm_is_audible(cfg) {
-            fade_out_active_bgm(out);
-            return;
-        }
-        let mut can_resume_live = false;
-        if let Some(active) = out.as_mut()
-            && let Some(sink) = &active.bgm_sink
-            && !sink.empty()
-        {
-            if let Some(mode) = &active.bgm_env_mode {
-                mode.store(BGM_ENV_ACTIVE, Ordering::Relaxed);
+    let start_bgm_if_enabled =
+        |out: &mut Option<ActiveOutput>, cfg: &AudioConfig, loaded: &LoadedAudioPack| {
+            if !bgm_is_audible(cfg) {
+                return;
             }
+            let Some(bgm) = &loaded.bgm_pcm else {
+                return;
+            };
+            let ch = usize::from(bgm.channels.max(1));
+            let aligned_len = (bgm.samples.len() / ch) * ch;
+            if aligned_len == 0 {
+                return;
+            }
+            if !ensure_output(out) {
+                return;
+            }
+            let Some(active) = out.as_mut() else {
+                return;
+            };
+            if let Some(prev_mode) = active.bgm_env_mode.take() {
+                prev_mode.store(BGM_ENV_FADE_OUT_STOP, Ordering::Relaxed);
+            }
+            if let Some(old_sink) = active.bgm_sink.take() {
+                // Let any in-progress fade-out tail finish cleanly instead of hard-clipping
+                old_sink.detach();
+            }
+
+            let env_mode = Arc::new(AtomicU8::new(BGM_ENV_ACTIVE));
+            let sink = Player::connect_new(active.device_sink.mixer());
             sink.set_volume(effective_bgm_volume(cfg, loaded));
-            can_resume_live = true;
-        }
-        if !can_resume_live {
-            start_bgm_if_enabled(out, cfg, loaded);
-        }
-    };
+
+            let raw_start = loaded
+                .metadata
+                .bgm_loop_start_sample
+                .saturating_mul(ch)
+                .min(aligned_len);
+            let raw_end = loaded
+                .metadata
+                .bgm_loop_end_sample
+                .map_or(aligned_len, |s| s.saturating_mul(ch).min(aligned_len));
+            let (loop_start, loop_end) = if raw_end > raw_start {
+                (raw_start, raw_end)
+            } else {
+                (0, aligned_len)
+            };
+            let src = BgmLoopSource {
+                samples: bgm.samples.clone(),
+                cursor: 0,
+                loop_start,
+                loop_end,
+                sample_rate: bgm.sample_rate,
+                channels: bgm.channels,
+                envelope: BgmEnvelope::new(bgm.sample_rate, bgm.channels, env_mode.clone()),
+            };
+            sink.append(src);
+            sink.play();
+            active.bgm_sink = Some(sink);
+            active.bgm_env_mode = Some(env_mode);
+        };
+
+    let restore_or_start_bgm =
+        |out: &mut Option<ActiveOutput>, cfg: &AudioConfig, loaded: &LoadedAudioPack| {
+            if !bgm_is_audible(cfg) {
+                fade_out_active_bgm(out);
+                return;
+            }
+            let mut can_resume_live = false;
+            if let Some(active) = out.as_mut()
+                && let Some(sink) = &active.bgm_sink
+                && !sink.empty()
+            {
+                if let Some(mode) = &active.bgm_env_mode {
+                    mode.store(BGM_ENV_ACTIVE, Ordering::Relaxed);
+                }
+                sink.set_volume(effective_bgm_volume(cfg, loaded));
+                can_resume_live = true;
+            }
+            if !can_resume_live {
+                start_bgm_if_enabled(out, cfg, loaded);
+            }
+        };
 
     loop {
         let cmd = if let Some(deadline) = suspend_deadline {
@@ -545,10 +539,9 @@ fn audio_worker_loop(
                 }
 
                 let selected = match config.source_mode {
-                    AudioSourceMode::Auto => pack
-                        .sfx_buffers
-                        .get(&cue)
-                        .or_else(|| synth_bank.get(&cue)),
+                    AudioSourceMode::Auto => {
+                        pack.sfx_buffers.get(&cue).or_else(|| synth_bank.get(&cue))
+                    }
                     AudioSourceMode::SynthOnly => synth_bank.get(&cue),
                     AudioSourceMode::Muted => None,
                 };
@@ -585,11 +578,7 @@ fn audio_worker_loop(
 }
 
 #[cfg(not(feature = "audio"))]
-fn audio_worker_loop(
-    rx: &Receiver<AudioCommand>,
-    _search_dirs: &[PathBuf],
-    _config: AudioConfig,
-) {
+fn audio_worker_loop(rx: &Receiver<AudioCommand>, _search_dirs: &[PathBuf], _config: AudioConfig) {
     let _synth = prebuild_synth_bank();
     while let Ok(cmd) = rx.recv() {
         if matches!(cmd, AudioCommand::Shutdown) {
@@ -692,9 +681,7 @@ mod tests {
         cfg.master_enabled = true;
         cfg.bgm_volume = 0.6;
         let mut pack = LoadedAudioPack::default();
-        assert!(
-            (effective_bgm_volume(&cfg, &pack) - 0.6 * pack.metadata.bgm_gain).abs() < 1e-6
-        );
+        assert!((effective_bgm_volume(&cfg, &pack) - 0.6 * pack.metadata.bgm_gain).abs() < 1e-6);
         pack.metadata.bgm_gain = 1.0;
         assert!((effective_bgm_volume(&cfg, &pack) - 0.6).abs() < 1e-6);
     }

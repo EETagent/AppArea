@@ -11,37 +11,14 @@
 //   kind 8: PS Vita frosted translucent '...' popup menu card
 //   kind 9: Popup menu hovered row sky-blue glass highlight pill
 
-struct SceneUniforms {
-    viewport_size: vec2<f32>,
-    gyro_offset: vec2<f32>,
-    gyro_strength: f32,
-    coin_thickness: f32,
-    lens_refraction: f32,
-    specular_intensity: f32,
-    specular_size: f32,
-    rim_fresnel_glow: f32,
-    bottom_bounce_glow: f32,
-    back_frost_opacity: f32,
-    icon_crop_zoom: f32,
-    icon_vibrancy: f32,
-    target_is_srgb: f32,
-    _pad0: f32,
-    theme_tint: vec4<f32>,
-    theme_deep: vec4<f32>,
-};
-
 struct ChromeInstance {
     rect_px: vec4<f32>,  // x, y (top-left), w, h in logical points
     params: vec4<f32>,   // x: corner_r, y: hover (0..1), z: active/editing (0..1), w: extra
-    color: vec4<f32>,    // optional override color (rgba)
     alpha: f32,
     kind: u32,
     _pad0: u32,
     _pad1: u32,
 };
-
-@group(0) @binding(0)
-var<uniform> scene: SceneUniforms;
 
 @group(0) @binding(1)
 var<storage, read> instances: array<ChromeInstance>;
@@ -51,17 +28,9 @@ struct ChromeOut {
     @location(0) uv: vec2<f32>,
     @location(1) @interpolate(flat) rect_size: vec2<f32>,
     @location(2) @interpolate(flat) params: vec4<f32>,
-    @location(3) @interpolate(flat) color: vec4<f32>,
-    @location(4) @interpolate(flat) alpha: f32,
-    @location(5) @interpolate(flat) kind: u32,
+    @location(3) @interpolate(flat) alpha: f32,
+    @location(4) @interpolate(flat) kind: u32,
 };
-
-fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
-    let clamped = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
-    let low = clamped / 12.92;
-    let high = pow((clamped + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
-    return select(low, high, clamped > vec3<f32>(0.04045));
-}
 
 fn sd_rounded_box(p: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
     let r = min(radius, min(half_size.x, half_size.y));
@@ -88,29 +57,14 @@ fn sd_triangle_left(p: vec2<f32>, tip: vec2<f32>, half_h: f32, base_w: f32) -> f
 
 @vertex
 fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> ChromeOut {
-    var quad = array<vec2<f32>, 6>(
-        vec2<f32>(0.0, 0.0),
-        vec2<f32>(1.0, 0.0),
-        vec2<f32>(0.0, 1.0),
-        vec2<f32>(1.0, 0.0),
-        vec2<f32>(1.0, 1.0),
-        vec2<f32>(0.0, 1.0),
-    );
     let inst = instances[iid];
-    let uv = quad[vid];
+    let uv = quad_uv(vid);
     let px = inst.rect_px.xy + uv * inst.rect_px.zw;
-    let vp = max(scene.viewport_size, vec2<f32>(1.0));
-    let ndc = vec2<f32>(
-        (px.x / vp.x) * 2.0 - 1.0,
-        1.0 - (px.y / vp.y) * 2.0,
-    );
-
     var out: ChromeOut;
-    out.position = vec4<f32>(ndc, 0.01, 1.0);
+    out.position = vec4<f32>(screen_ndc(px), 0.01, 1.0);
     out.uv = uv;
     out.rect_size = inst.rect_px.zw;
     out.params = inst.params;
-    out.color = inst.color;
     out.alpha = inst.alpha;
     out.kind = inst.kind;
     return out;

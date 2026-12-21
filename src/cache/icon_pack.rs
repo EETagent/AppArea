@@ -11,7 +11,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::config::{ConfigError, atomic_write_json};
+use crate::config::{AppEntry, ConfigError, atomic_write_json};
 
 pub const ICON_SIZE: u32 = 256;
 pub const ICON_BYTE_LEN: usize = (ICON_SIZE as usize) * (ICON_SIZE as usize) * 4;
@@ -68,6 +68,11 @@ pub struct IconIndexEntry {
 }
 
 impl IconIndexEntry {
+    fn compressed_bytes<'a>(&self, mmap: &'a [u8]) -> Option<&'a [u8]> {
+        let start = usize::try_from(self.offset).ok()?;
+        mmap.get(start..start.checked_add(self.compressed_len as usize)?)
+    }
+
     #[must_use]
     pub fn flags(&self) -> IconAdaptationFlags {
         IconAdaptationFlags {
@@ -108,6 +113,31 @@ pub struct DecodedIcon {
     pub flags: IconAdaptationFlags,
 }
 
+impl DecodedIcon {
+    #[must_use]
+    pub fn from_raw(app: &AppEntry, raw: Option<Vec<u8>>, auto_backdrop: bool) -> Self {
+        let raw = raw.unwrap_or_else(|| generate_monogram_icon(&app.name, &app.id));
+        let flags = analyze_straight_rgba(&raw);
+        Self {
+            app_id: app.id.clone(),
+            rgba8: apply_smart_backdrop(&raw, flags, auto_backdrop),
+            flags,
+        }
+    }
+
+    #[must_use]
+    pub fn into_write_item(self, app: &AppEntry, auto_backdrop: bool) -> IconWriteItem {
+        IconWriteItem {
+            app_id: self.app_id,
+            exec_path: app.exec_path.clone(),
+            mtime_ns: app.mtime_ns,
+            auto_backdrop,
+            adapted_rgba8: self.rgba8,
+            flags: self.flags,
+        }
+    }
+}
+
 /// Input icon queued for Zstd compression & atomic packfile write.
 #[derive(Debug, Clone)]
 pub struct IconWriteItem {
@@ -119,16 +149,36 @@ pub struct IconWriteItem {
     pub flags: IconAdaptationFlags,
 }
 
-#[derive(Clone)]
+// The index and its mapping must always belong to the same generation.
 struct PackReaderState {
-    generation: u64,
-    mmap: Option<Arc<Mmap>>,
+    mmap: Option<Mmap>,
     index: IconPackIndex,
+}
+
+impl PackReaderState {
+    fn get(
+        &self,
+        app_id: &str,
+        path: &str,
+        auto_backdrop: bool,
+        mtime_ns: u64,
+    ) -> Option<DecodedIcon> {
+        let key = IconPackCache::cache_key(app_id, path, auto_backdrop);
+        let entry = self.index.entries.get(&key)?;
+        if entry.mtime_ns != mtime_ns {
+            return None;
+        }
+        let bytes = entry.compressed_bytes(self.mmap.as_ref()?)?;
+        Some(DecodedIcon {
+            app_id: app_id.to_owned(),
+            rgba8: decompress_icon_slice(bytes)?,
+            flags: entry.flags(),
+        })
+    }
 }
 
 thread_local! {
     static WORKER_DECOMPRESSOR: RefCell<Option<zstd::bulk::Decompressor<'static>>> = const { RefCell::new(None) };
-    static WORKER_SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Generation-numbered Zstd (level 3) memory-mapped icon packfile cache.
@@ -136,11 +186,11 @@ thread_local! {
 /// Safety & Windows compatibility:
 /// - Packfiles are named `icons_gen_<N>.pack` and are immutable once published.
 /// - Updates & compactions write a fresh `icons_gen_<N+1>.pack`, atomically swap `icons_v1.idx`,
-///   swap the in-memory `Arc<Mmap>`, and delete obsolete generations only after old handles drop.
+///   publish the new index and mapping together. Readers keep their generation alive during decode.
 pub struct IconPackCache {
     cache_dir: PathBuf,
     index_path: PathBuf,
-    state: RwLock<PackReaderState>,
+    state: RwLock<Arc<PackReaderState>>,
     write_lock: Mutex<()>,
 }
 
@@ -158,7 +208,7 @@ impl IconPackCache {
 
         let mmap = if index.generation > 0 {
             let pack_path = Self::pack_path(cache_dir, index.generation);
-            Self::map_readonly(&pack_path).ok().map(Arc::new)
+            Self::map_readonly(&pack_path).ok()
         } else {
             None
         };
@@ -173,11 +223,7 @@ impl IconPackCache {
         Self {
             cache_dir: cache_dir.to_path_buf(),
             index_path,
-            state: RwLock::new(PackReaderState {
-                generation: index.generation,
-                mmap,
-                index,
-            }),
+            state: RwLock::new(Arc::new(PackReaderState { mmap, index })),
             write_lock: Mutex::new(()),
         }
     }
@@ -202,9 +248,8 @@ impl IconPackCache {
             path: path.to_path_buf(),
             source,
         })?;
-        // SAFETY: `icons_gen_<N>.pack` files are written once to completion before being
-        // referenced by `icons_v1.idx`, are never mutated in place, and are only unlinked
-        // after no `Arc<Mmap>` refers to that generation.
+        // SAFETY: Each generation is fully written before publication and never modified.
+        // Readers hold the generation alive through the last access to its mapping.
         let mmap = unsafe { Mmap::map(&file) }.map_err(|source| IconCacheError::Io {
             path: path.to_path_buf(),
             source,
@@ -240,7 +285,7 @@ impl IconPackCache {
 
     #[must_use]
     pub fn generation(&self) -> u64 {
-        self.state.read().map_or(0, |s| s.generation)
+        self.state.read().map_or(0, |s| s.index.generation)
     }
 
     /// Looks up and decompresses a single cached icon using a thread-local reusable Zstd decompressor.
@@ -252,86 +297,34 @@ impl IconPackCache {
         auto_backdrop: bool,
         expected_mtime_ns: u64,
     ) -> Option<DecodedIcon> {
-        let key = Self::cache_key(app_id, exec_path, auto_backdrop);
-        let (mmap, entry) = {
-            let guard = self.state.read().ok()?;
-            let entry = guard.index.entries.get(&key)?.clone();
-            if entry.mtime_ns != expected_mtime_ns {
-                return None;
-            }
-            let mmap = guard.mmap.clone()?;
-            (mmap, entry)
-        };
-
-        let start = usize::try_from(entry.offset).ok()?;
-        let len = entry.compressed_len as usize;
-        let end = start.checked_add(len)?;
-        let slice = mmap.get(start..end)?;
-
-        let rgba8 = decompress_icon_slice(slice)?;
-        Some(DecodedIcon {
-            app_id: app_id.to_owned(),
-            rgba8,
-            flags: entry.flags(),
-        })
+        let snapshot = self.state.read().ok()?.clone();
+        snapshot.get(app_id, exec_path, auto_backdrop, expected_mtime_ns)
     }
 
-    /// Decodes a batch of icons in parallel across Rayon worker threads with zero per-icon
-    /// decompressor allocator churn (~1-2ms for all 22 Page-0 icons).
+    /// Decode from one immutable generation without holding the read lock during decompression.
     #[must_use]
     pub fn get_batch_parallel(
         &self,
         requests: &[(String, String, u64)],
         auto_backdrop: bool,
     ) -> Vec<DecodedIcon> {
-        let snapshot = {
-            let Ok(guard) = self.state.read() else {
-                return Vec::new();
-            };
-            let Some(mmap) = guard.mmap.clone() else {
-                return Vec::new();
-            };
-            let jobs: Vec<(String, IconIndexEntry)> = requests
-                .iter()
-                .filter_map(|(id, path, mtime)| {
-                    let key = Self::cache_key(id, path, auto_backdrop);
-                    let entry = guard.index.entries.get(&key)?;
-                    if entry.mtime_ns == *mtime {
-                        Some((id.clone(), entry.clone()))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            (mmap, jobs)
+        let Ok(snapshot) = self.state.read().map(|state| state.clone()) else {
+            return Vec::new();
         };
-
-        let (mmap, jobs) = snapshot;
-        jobs.into_par_iter()
-            .filter_map(|(app_id, entry)| {
-                let start = usize::try_from(entry.offset).ok()?;
-                let end = start.checked_add(entry.compressed_len as usize)?;
-                let slice = mmap.get(start..end)?;
-                let rgba8 = decompress_icon_slice(slice)?;
-                Some(DecodedIcon {
-                    app_id,
-                    rgba8,
-                    flags: entry.flags(),
-                })
-            })
+        requests
+            .par_iter()
+            .filter_map(|(id, path, mtime)| snapshot.get(id, path, auto_backdrop, *mtime))
             .collect()
     }
 
-    /// Compresses a batch of icons in parallel with Zstd level 3 and publishes a new immutable
-    /// generation packfile atomically (100% Windows-safe, never mutating mapped files in place).
-    /// Automatically compacts dead entries whenever stale bytes exceed 25% of pack size.
+    /// Compress in parallel, then publish a compact generation containing only live entries.
     pub fn put_batch(&self, items: &[IconWriteItem]) -> Result<(), IconCacheError> {
         if items.is_empty() {
             return Ok(());
         }
 
         // Compress all new icons in parallel off the lock
-        let compressed_items: Result<Vec<(String, IconWriteItem, Vec<u8>)>, IconCacheError> = items
+        let compressed_items = items
             .par_iter()
             .map(|item| {
                 if item.adapted_rgba8.len() != ICON_BYTE_LEN {
@@ -342,10 +335,9 @@ impl IconPackCache {
                 }
                 let compressed = zstd::bulk::compress(&item.adapted_rgba8, ZSTD_LEVEL)?;
                 let key = Self::cache_key(&item.app_id, &item.exec_path, item.auto_backdrop);
-                Ok((key, item.clone(), compressed))
+                Ok((key, item, compressed))
             })
-            .collect();
-        let compressed_items = compressed_items?;
+            .collect::<Result<Vec<_>, IconCacheError>>()?;
 
         // Serialize packfile generation creation while keeping readers lock-free during file I/O
         let _write_guard = self.write_lock.lock().map_err(|_| IconCacheError::Io {
@@ -354,25 +346,27 @@ impl IconPackCache {
         })?;
 
         // Snapshot current generation & build next generation packfile
-        let (old_gen, old_mmap, next_index) = {
-            let guard = self.state.read().map_err(|_| IconCacheError::Io {
-                path: self.index_path.clone(),
-                source: std::io::Error::other("icon pack rwlock poisoned"),
-            })?;
-            (guard.generation, guard.mmap.clone(), guard.index.clone())
+        let lock_error = || IconCacheError::Io {
+            path: self.index_path.clone(),
+            source: std::io::Error::other("icon pack rwlock poisoned"),
         };
-
-        let new_gen = old_gen.saturating_add(1);
+        let old = self.state.read().map_err(|_| lock_error())?.clone();
+        let old_gen = old.index.generation;
+        let new_gen = old_gen.checked_add(1).ok_or_else(|| IconCacheError::Io {
+            path: self.index_path.clone(),
+            source: std::io::Error::other("icon pack generation exhausted"),
+        })?;
         let new_pack_path = Self::pack_path(&self.cache_dir, new_gen);
 
-        let mut pack_file = File::create(&new_pack_path).map_err(|source| IconCacheError::Io {
+        let pack_error = |source| IconCacheError::Io {
             path: new_pack_path.clone(),
             source,
-        })?;
+        };
+        let mut pack_file = File::create(&new_pack_path).map_err(pack_error)?;
 
         let mut write_cursor = 0_u64;
         let mut rebuilt_entries =
-            HashMap::with_capacity(next_index.entries.len() + compressed_items.len());
+            HashMap::with_capacity(old.index.entries.len() + compressed_items.len());
         let replaced_keys: HashSet<&str> = compressed_items
             .iter()
             .map(|(k, _, _)| k.as_str())
@@ -380,26 +374,15 @@ impl IconPackCache {
 
         // Copy all still-live slices from old generation into the fresh generation file.
         // Because we copy only live entries, every new generation is compact and immutable once mapped.
-        if let Some(ref mmap) = old_mmap {
-            for (key, entry) in &next_index.entries {
+        if let Some(mmap) = &old.mmap {
+            for (key, entry) in &old.index.entries {
                 if replaced_keys.contains(key.as_str()) {
                     continue;
                 }
-                let Ok(start) = usize::try_from(entry.offset) else {
+                let Some(slice) = entry.compressed_bytes(mmap) else {
                     continue;
                 };
-                let Some(end) = start.checked_add(entry.compressed_len as usize) else {
-                    continue;
-                };
-                let Some(slice) = mmap.get(start..end) else {
-                    continue;
-                };
-                pack_file
-                    .write_all(slice)
-                    .map_err(|source| IconCacheError::Io {
-                        path: new_pack_path.clone(),
-                        source,
-                    })?;
+                pack_file.write_all(slice).map_err(pack_error)?;
                 let mut moved = entry.clone();
                 moved.offset = write_cursor;
                 write_cursor = write_cursor.saturating_add(slice.len() as u64);
@@ -409,12 +392,7 @@ impl IconPackCache {
 
         // Write newly compressed entries
         for (key, item, bytes) in compressed_items {
-            pack_file
-                .write_all(&bytes)
-                .map_err(|source| IconCacheError::Io {
-                    path: new_pack_path.clone(),
-                    source,
-                })?;
+            pack_file.write_all(&bytes).map_err(pack_error)?;
             let compressed_len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
             let entry = IconIndexEntry {
                 blake3_key: key.clone(),
@@ -430,12 +408,7 @@ impl IconPackCache {
             rebuilt_entries.insert(key, entry);
         }
 
-        pack_file
-            .sync_all()
-            .map_err(|source| IconCacheError::Io {
-                path: new_pack_path.clone(),
-                source,
-            })?;
+        pack_file.sync_all().map_err(pack_error)?;
         drop(pack_file);
 
         let published_index = IconPackIndex {
@@ -446,21 +419,13 @@ impl IconPackCache {
             entries: rebuilt_entries,
         };
 
-        let new_mmap = Arc::new(Self::map_readonly(&new_pack_path)?);
+        let mmap = Self::map_readonly(&new_pack_path)?;
         atomic_write_json(&self.index_path, &published_index)?;
-
-        // Swap active reader state, dropping old `Arc<Mmap>` handle
-        let dropped_old_mmap = {
-            let mut guard = self.state.write().map_err(|_| IconCacheError::Io {
-                path: self.index_path.clone(),
-                source: std::io::Error::other("icon pack rwlock poisoned"),
-            })?;
-            let prev_mmap = guard.mmap.replace(new_mmap);
-            guard.generation = new_gen;
-            guard.index = published_index;
-            prev_mmap
-        };
-        drop(dropped_old_mmap);
+        *self.state.write().map_err(|_| lock_error())? = Arc::new(PackReaderState {
+            mmap: Some(mmap),
+            index: published_index,
+        });
+        drop(old);
 
         // Clean up superseded generation packfile once our handle has dropped
         if old_gen > 0 {
@@ -478,20 +443,8 @@ fn decompress_icon_slice(compressed: &[u8]) -> Option<Vec<u8>> {
         if opt.is_none() {
             *opt = zstd::bulk::Decompressor::new().ok();
         }
-        let decompressor = opt.as_mut()?;
-        WORKER_SCRATCH.with(|scratch_cell| {
-            let mut scratch = scratch_cell.borrow_mut();
-            if scratch.len() != ICON_BYTE_LEN {
-                scratch.resize(ICON_BYTE_LEN, 0);
-            }
-            let written = decompressor
-                .decompress_to_buffer(compressed, scratch.as_mut_slice())
-                .ok()?;
-            if written != ICON_BYTE_LEN {
-                return None;
-            }
-            Some(scratch.clone())
-        })
+        let rgba = opt.as_mut()?.decompress(compressed, ICON_BYTE_LEN).ok()?;
+        (rgba.len() == ICON_BYTE_LEN).then_some(rgba)
     })
 }
 
@@ -590,16 +543,14 @@ pub fn apply_smart_backdrop(
         return generate_monogram_icon("?", "fallback");
     }
 
-    if !auto_backdrop {
-        // Composite over subtle neutral silver so transparent areas stay bright inside the orb
+    if !auto_backdrop || flags.is_squircle {
+        let bg = if auto_backdrop {
+            flags.avg_rgb
+        } else {
+            [224, 232, 242]
+        };
         let mut out = straight_rgba.to_vec();
-        composite_over_solid(&mut out, [224, 232, 242]);
-        return out;
-    }
-
-    if flags.is_squircle {
-        let mut out = straight_rgba.to_vec();
-        composite_over_solid(&mut out, flags.avg_rgb);
+        composite_over_solid(&mut out, bg);
         return out;
     }
 
@@ -636,9 +587,7 @@ pub fn apply_smart_backdrop(
             if sa > 0.001 {
                 let off = (dy * size + dx) * 4;
                 let inv_a = 1.0 - sa;
-                out[off] = (pr + f32::from(out[off]) * inv_a)
-                    .round()
-                    .clamp(0.0, 255.0) as u8;
+                out[off] = (pr + f32::from(out[off]) * inv_a).round().clamp(0.0, 255.0) as u8;
                 out[off + 1] = (pg + f32::from(out[off + 1]) * inv_a)
                     .round()
                     .clamp(0.0, 255.0) as u8;
@@ -733,6 +682,7 @@ pub fn generate_monogram_icon(app_name: &str, app_id: &str) -> Vec<u8> {
         .chars()
         .find(|c| c.is_alphanumeric())
         .map_or('V', |c| c.to_ascii_uppercase());
+    let glyph = monogram_bitmap(initial);
 
     let size = ICON_SIZE as usize;
     let mut rgba = vec![255_u8; ICON_BYTE_LEN];
@@ -762,12 +712,12 @@ pub fn generate_monogram_icon(app_name: &str, app_id: &str) -> Vec<u8> {
             cb += accent[2] * motif_glow;
 
             // Crisp white badge emblem + stylized 5x7 monogram glyph centered inside orb
-            let glyph_alpha = sample_5x7_monogram(initial, nx, ny);
+            let glyph_alpha = sample_5x7_monogram(&glyph, nx, ny);
             let badge_ring = (1.0 - ((r - 0.62).abs() / 0.032).clamp(0.0, 1.0)) * 0.32;
             let white_mix = (glyph_alpha * 0.96 + badge_ring).clamp(0.0, 1.0);
 
             // Soft drop shadow behind monogram
-            let shadow_alpha = sample_5x7_monogram(initial, nx - 0.025, ny - 0.035) * 0.38;
+            let shadow_alpha = sample_5x7_monogram(&glyph, nx - 0.025, ny - 0.035) * 0.38;
             cr *= 1.0 - shadow_alpha;
             cg *= 1.0 - shadow_alpha;
             cb *= 1.0 - shadow_alpha;
@@ -787,8 +737,10 @@ pub fn generate_monogram_icon(app_name: &str, app_id: &str) -> Vec<u8> {
     rgba
 }
 
-fn sample_5x7_monogram(ch: char, nx: f32, ny: f32) -> f32 {
-    let bitmap: [u8; 7] = match ch {
+// Each row is one five-bit scanline. Keep a complete glyph on each line.
+#[rustfmt::skip]
+fn monogram_bitmap(ch: char) -> [u8; 7] {
+    match ch {
         'A' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
         'B' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
         'C' => [0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110],
@@ -816,8 +768,10 @@ fn sample_5x7_monogram(ch: char, nx: f32, ny: f32) -> f32 {
         'Y' => [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
         'Z' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
         _ => [0b01110, 0b10001, 0b10101, 0b10101, 0b10101, 0b10001, 0b01110],
-    };
+    }
+}
 
+fn sample_5x7_monogram(bitmap: &[u8; 7], nx: f32, ny: f32) -> f32 {
     let gx = (nx + 0.34) / 0.68 * 5.0;
     let gy = (ny + 0.44) / 0.88 * 7.0;
     if !(0.0..5.0).contains(&gx) || !(0.0..7.0).contains(&gy) {
@@ -879,7 +833,10 @@ mod tests {
             .collect();
         let decoded = cache.get_batch_parallel(&requests, true);
         assert_eq!(decoded.len(), 22);
-        assert_eq!(decoded[0].rgba8.len(), ICON_BYTE_LEN);
+        for (icon, item) in decoded.iter().zip(&batch) {
+            assert_eq!(icon.app_id, item.app_id);
+            assert_eq!(icon.rgba8, item.adapted_rgba8);
+        }
 
         // Overwrite entries with new mtime -> advances to generation 2 and deletes old packfile
         for item in &mut batch[..10] {
@@ -894,8 +851,25 @@ mod tests {
         let reopened = IconPackCache::open(dir.path());
         assert_eq!(reopened.generation(), 2);
         assert_eq!(reopened.entry_count(), 22);
-        assert!(reopened.get("com.test.app0", "/mock/app0", true, 600).is_some());
-        assert!(reopened.get("com.test.app0", "/mock/app0", true, 100).is_none());
+        assert!(
+            reopened
+                .get("com.test.app0", "/mock/app0", true, 600)
+                .is_some()
+        );
+        assert!(
+            reopened
+                .get("com.test.app0", "/mock/app0", true, 100)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn rejects_wrong_size_and_invalid_icon_frames() {
+        for size in [ICON_BYTE_LEN - 1, ICON_BYTE_LEN + 1] {
+            let frame = zstd::bulk::compress(&vec![0; size], 1).expect("compress");
+            assert!(decompress_icon_slice(&frame).is_none());
+        }
+        assert!(decompress_icon_slice(b"broken").is_none());
     }
 
     #[test]
@@ -912,8 +886,7 @@ mod tests {
     fn premul_bilinear_avoids_dark_halo_on_transparent_edge() {
         // 2x2 image: left column opaque white, right column transparent black
         let img: [u8; 16] = [
-            255, 255, 255, 255, 0, 0, 0, 0,
-            255, 255, 255, 255, 0, 0, 0, 0,
+            255, 255, 255, 255, 0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0,
         ];
         let [pr, pg, pb, a] = sample_bilinear_premul_rgba(&img, 2, 0.5, 0.5);
         assert!((a - 0.5).abs() < 1e-5);

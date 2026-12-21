@@ -323,9 +323,9 @@ mod tests {
             let mut img = vec![0_u8; w * h * 4];
             let panels: [PanelSpec<'_>; 4] = [
                 (&tmpl, [230, 229, 224], Some([29, 29, 31])), // Light macOS menu bar
-                (&tmpl, [30, 30, 34], Some([242, 242, 246])),  // Dark macOS menu bar
-                (&color, [230, 229, 224], None),               // Color orb on Light bar
-                (&color, [30, 30, 34], None),                  // Color orb on Dark bar
+                (&tmpl, [30, 30, 34], Some([242, 242, 246])), // Dark macOS menu bar
+                (&color, [230, 229, 224], None),              // Color orb on Light bar
+                (&color, [30, 30, 34], None),                 // Color orb on Dark bar
             ];
             for (p_idx, (src, bg, tint)) in panels.iter().enumerate() {
                 for y in 0..cell {

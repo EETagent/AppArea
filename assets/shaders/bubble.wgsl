@@ -1,164 +1,50 @@
 // Instanced True 3D Beveled Lenticular Glass Orbs (1 draw call on procedural coin mesh)
 // Samples zero-bleed mipmapped `texture_2d_array<f32>` (Rgba8UnormSrgb).
 
-struct SceneUniforms {
-    viewport_size: vec2<f32>,
-    gyro_offset: vec2<f32>,
-    gyro_strength: f32,
-    coin_thickness: f32,
-    lens_refraction: f32,
-    specular_intensity: f32,
-    specular_size: f32,
-    rim_fresnel_glow: f32,
-    bottom_bounce_glow: f32,
-    back_frost_opacity: f32,
-    icon_crop_zoom: f32,
-    icon_vibrancy: f32,
-    target_is_srgb: f32,
-    _pad0: f32,
-};
-
-struct BubbleInstance {
-    center_px: vec2<f32>,
-    squash_xy: vec2<f32>,
-    radius_px: f32,
-    scale: f32,
-    alpha: f32,
-    hover_glow: f32,
-    rot_x: f32,
-    rot_y: f32,
-    rot_z: f32,
-    z_slice_base: f32,
-    z_slice_width: f32,
+struct CoinInstance {
+    transform: CoinTransform,
     is_echo_shell: f32,
-    focus_ring: f32,
     icon_layer: u32,
 };
 
-@group(0) @binding(0)
-var<uniform> scene: SceneUniforms;
-
 @group(0) @binding(1)
-var<storage, read> instances: array<BubbleInstance>;
-
-@group(1) @binding(0)
-var icon_array: texture_2d_array<f32>;
-
-@group(1) @binding(1)
-var icon_sampler: sampler;
-
-struct BubbleVertex {
-    @location(0) position: vec3<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(3) part_id: f32,
-};
+var<storage, read> instances: array<CoinInstance>;
 
 struct BubbleOut {
     @builtin(position) position: vec4<f32>,
     @location(0) world_normal: vec3<f32>,
     @location(1) local_pos: vec3<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(3) @interpolate(flat) part_id: f32,
-    @location(4) view_dir: vec3<f32>,
-    @location(5) @interpolate(flat) alpha: f32,
-    @location(6) @interpolate(flat) hover_glow: f32,
-    @location(7) @interpolate(flat) rot_xy: vec2<f32>,
-    @location(8) @interpolate(flat) is_echo_shell: f32,
-    @location(9) @interpolate(flat) focus_ring: f32,
-    @location(10) @interpolate(flat) icon_layer: u32,
+    @location(2) @interpolate(flat) part_id: f32,
+    @location(3) view_dir: vec3<f32>,
+    @location(4) @interpolate(flat) alpha: f32,
+    @location(5) @interpolate(flat) hover_glow: f32,
+    @location(6) @interpolate(flat) rot_xy: vec2<f32>,
+    @location(7) @interpolate(flat) is_echo_shell: f32,
+    @location(8) @interpolate(flat) focus_ring: f32,
+    @location(9) @interpolate(flat) icon_layer: u32,
 };
-
-fn rotation_xyz(rx: f32, ry: f32, rz: f32) -> mat3x3<f32> {
-    let cx = cos(rx);
-    let sx = sin(rx);
-    let cy = cos(ry);
-    let sy = sin(ry);
-    let cz = cos(rz);
-    let sz = sin(rz);
-
-    let mx = mat3x3<f32>(
-        vec3<f32>(1.0, 0.0, 0.0),
-        vec3<f32>(0.0, cx, sx),
-        vec3<f32>(0.0, -sx, cx),
-    );
-    let my = mat3x3<f32>(
-        vec3<f32>(cy, 0.0, -sy),
-        vec3<f32>(0.0, 1.0, 0.0),
-        vec3<f32>(sy, 0.0, cy),
-    );
-    let mz = mat3x3<f32>(
-        vec3<f32>(cz, sz, 0.0),
-        vec3<f32>(-sz, cz, 0.0),
-        vec3<f32>(0.0, 0.0, 1.0),
-    );
-    return mz * my * mx;
-}
-
-fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
-    let clamped = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
-    let low = clamped / 12.92;
-    let high = pow((clamped + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
-    return select(low, high, clamped > vec3<f32>(0.04045));
-}
-
-fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
-    let clamped = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
-    let low = clamped * 12.92;
-    let high = 1.055 * pow(clamped, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
-    return select(low, high, clamped > vec3<f32>(0.0031308));
-}
 
 @vertex
 fn vs_main(v: BubbleVertex, @builtin(instance_index) iid: u32) -> BubbleOut {
-    let inst = instances[iid];
+    let inst = instances[iid].transform;
 
-    let thickness_mul = max(0.25, scene.coin_thickness / 0.15);
-    let scale_vec = vec3<f32>(inst.squash_xy.x, inst.squash_xy.y, thickness_mul);
-    let local_p = v.position * scale_vec;
-    let local_n = normalize(v.normal / scale_vec);
-
-    let rot = rotation_xyz(inst.rot_x, inst.rot_y, inst.rot_z);
-    let rot_p = rot * local_p;
-    let rot_n = normalize(rot * local_n);
-
-    let cam_dist = 4.65;
-    let inv_z = cam_dist / max(0.65, cam_dist - rot_p.z);
-    let proj_xy = rot_p.xy * inv_z;
-
-    let effective_r = inst.radius_px * inst.scale;
-    let px = vec2<f32>(
-        inst.center_px.x + proj_xy.x * effective_r,
-        inst.center_px.y - proj_xy.y * effective_r,
-    );
-
-    let vp = max(scene.viewport_size, vec2<f32>(1.0));
-    let ndc = vec2<f32>(
-        (px.x / vp.x) * 2.0 - 1.0,
-        1.0 - (px.y / vp.y) * 2.0,
-    );
-
-    let norm_depth = clamp(0.5 - rot_p.z * 0.32, 0.02, 0.98);
-    let ndc_z = inst.z_slice_base + norm_depth * inst.z_slice_width;
-
+    let projected = project_coin(v, inst);
     var out: BubbleOut;
-    out.position = vec4<f32>(ndc, ndc_z, 1.0);
-    out.world_normal = rot_n;
+    out.position = projected.position;
+    out.world_normal = projected.world_normal;
     out.local_pos = v.position;
-    out.uv = v.uv;
     out.part_id = v.part_id;
-    out.view_dir = normalize(vec3<f32>(-rot_p.xy * 0.22, cam_dist - rot_p.z));
+    out.view_dir = projected.view_dir;
     out.alpha = inst.alpha;
     out.hover_glow = inst.hover_glow;
     out.rot_xy = vec2<f32>(inst.rot_x, inst.rot_y);
-    out.is_echo_shell = inst.is_echo_shell;
+    out.is_echo_shell = instances[iid].is_echo_shell;
     out.focus_ring = inst.focus_ring;
-    out.icon_layer = inst.icon_layer;
+    out.icon_layer = instances[iid].icon_layer;
     return out;
 }
 
-@fragment
-fn fs_main(in: BubbleOut) -> @location(0) vec4<f32> {
+fn shade_bubble(in: BubbleOut, burst: bool) -> vec4<f32> {
     // Invisible instances (`alpha <= 0.001`) are culled on CPU so Early-Z remains enabled.
     let n = normalize(in.world_normal);
     let v = normalize(in.view_dir);
@@ -214,11 +100,15 @@ fn fs_main(in: BubbleOut) -> @location(0) vec4<f32> {
     if (is_rim) {
         let glass_base = mix(sampled_srgb, vec3<f32>(0.86, 0.91, 0.97), 0.68);
         let diff = 0.62 + 0.38 * max(0.0, dot(n, key_dir));
-        let h_vec = normalize(key_dir + v);
-        let spec = pow(max(0.0, dot(n, h_vec)), 32.0) * 1.05 * scene.specular_intensity;
         let bevel_ridge = 0.78 + 0.22 * cos(in.local_pos.z * 28.0);
         let rim_sheen = fresnel * 0.38 * scene.rim_fresnel_glow;
-        final_rgb = glass_base * diff * bevel_ridge + vec3<f32>(0.96, 0.99, 1.0) * (spec + rim_sheen);
+        var highlight = rim_sheen * 0.45;
+        if (!burst) {
+            let h_vec = normalize(key_dir + v);
+            let spec = pow(max(0.0, dot(n, h_vec)), 32.0) * 1.05 * scene.specular_intensity;
+            highlight = spec + rim_sheen;
+        }
+        final_rgb = glass_base * diff * bevel_ridge + vec3<f32>(0.96, 0.99, 1.0) * highlight;
     } else {
         var icon_col = sampled_srgb;
         let luma = dot(icon_col, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -246,39 +136,58 @@ fn fs_main(in: BubbleOut) -> @location(0) vec4<f32> {
         );
         let d_spec = (p - dome_spec_center) / vec2<f32>(0.58 * spec_sz, 0.33 * spec_sz);
         let dome_glow = exp(-dot(d_spec, d_spec) * 1.85) * (1.0 - smoothstep(0.54, 0.98, r));
-        let upper_arc = smoothstep(0.14, 0.78, p.y)
-            * (1.0 - smoothstep(0.70, 0.99, r))
-            * (1.0 - smoothstep(0.0, 0.58, abs(p.x - light_drift.x * 0.25) * 0.88));
-        let hover_spec_boost = 1.0 + in.hover_glow * 0.24;
-        let dome_crescent = (dome_glow * 0.48 + upper_arc * 0.20) * scene.specular_intensity * hover_spec_boost;
-
-        let h_vec = normalize(key_dir + v);
-        let clearcoat = pow(max(0.0, dot(n, h_vec)), 42.0 / spec_sz) * 0.48 * scene.specular_intensity * hover_spec_boost;
-
-        let lower_arc = (1.0 - smoothstep(-0.84, -0.14, p.y))
-            * smoothstep(0.42, 0.93, r)
-            * (1.0 - smoothstep(0.90, 1.01, r));
-        let bottom_bounce = lower_arc * 0.42 * scene.bottom_bounce_glow * (1.0 + in.hover_glow * 0.20);
-        let bounce_tint = mix(icon_col + vec3<f32>(0.30), vec3<f32>(0.88, 0.96, 1.0), 0.56);
-
-        let rim_catch = smoothstep(0.76, 0.99, r) * (0.15 + 0.34 * fresnel + in.hover_glow * 0.40) * scene.rim_fresnel_glow;
-        let back_rim_spec = pow(max(0.0, dot(n, normalize(rim_light_dir + v))), 18.0) * 0.16 * scene.bottom_bounce_glow;
-
         let spec_mask = mix(1.0, 0.45, in.is_echo_shell);
-        let glass_highlight = vec3<f32>(1.0) * (dome_crescent + clearcoat) * spec_mask;
-        let glass_bounce = bounce_tint * (bottom_bounce + back_rim_spec) * spec_mask;
-        let glass_rim = vec3<f32>(0.92, 0.97, 1.0) * rim_catch * spec_mask;
+        if (burst) {
+            let glass_highlight = vec3<f32>(1.0) * (dome_glow * 0.48 * scene.specular_intensity) * spec_mask;
+            let rim_catch = smoothstep(0.76, 0.99, r) * (0.15 + 0.34 * fresnel) * scene.rim_fresnel_glow;
+            let glass_rim = vec3<f32>(0.92, 0.97, 1.0) * rim_catch * spec_mask;
 
-        final_rgb = shaded + (vec3<f32>(1.0) - shaded * 0.48) * glass_highlight + glass_bounce + glass_rim;
+            final_rgb = shaded + (vec3<f32>(1.0) - shaded * 0.48) * glass_highlight + glass_rim;
+        } else {
+            let upper_arc = smoothstep(0.14, 0.78, p.y)
+                * (1.0 - smoothstep(0.70, 0.99, r))
+                * (1.0 - smoothstep(0.0, 0.58, abs(p.x - light_drift.x * 0.25) * 0.88));
+            let hover_spec_boost = 1.0 + in.hover_glow * 0.24;
+            let dome_crescent = (dome_glow * 0.48 + upper_arc * 0.20) * scene.specular_intensity * hover_spec_boost;
 
-        // Crisp subtle keyboard focus ring (auto-hidden on mouse/touch activity)
-        if (in.focus_ring > 0.01) {
-            let ring = smoothstep(0.84, 0.94, r) * (1.0 - smoothstep(0.95, 1.01, r));
-            final_rgb = mix(final_rgb, vec3<f32>(0.94, 0.99, 1.0), ring * 0.85 * in.focus_ring);
+            let h_vec = normalize(key_dir + v);
+            let clearcoat = pow(max(0.0, dot(n, h_vec)), 42.0 / spec_sz) * 0.48 * scene.specular_intensity * hover_spec_boost;
+
+            let lower_arc = (1.0 - smoothstep(-0.84, -0.14, p.y))
+                * smoothstep(0.42, 0.93, r)
+                * (1.0 - smoothstep(0.90, 1.01, r));
+            let bottom_bounce = lower_arc * 0.42 * scene.bottom_bounce_glow * (1.0 + in.hover_glow * 0.20);
+            let bounce_tint = mix(icon_col + vec3<f32>(0.30), vec3<f32>(0.88, 0.96, 1.0), 0.56);
+
+            let rim_catch = smoothstep(0.76, 0.99, r) * (0.15 + 0.34 * fresnel + in.hover_glow * 0.40) * scene.rim_fresnel_glow;
+            let back_rim_spec = pow(max(0.0, dot(n, normalize(rim_light_dir + v))), 18.0) * 0.16 * scene.bottom_bounce_glow;
+
+            let glass_highlight = vec3<f32>(1.0) * (dome_crescent + clearcoat) * spec_mask;
+            let glass_bounce = bounce_tint * (bottom_bounce + back_rim_spec) * spec_mask;
+            let glass_rim = vec3<f32>(0.92, 0.97, 1.0) * rim_catch * spec_mask;
+
+            final_rgb = shaded + (vec3<f32>(1.0) - shaded * 0.48) * glass_highlight + glass_bounce + glass_rim;
+
+            // Crisp subtle keyboard focus ring (auto-hidden on mouse/touch activity)
+            if (in.focus_ring > 0.01) {
+                let ring = smoothstep(0.84, 0.94, r) * (1.0 - smoothstep(0.95, 1.01, r));
+                final_rgb = mix(final_rgb, vec3<f32>(0.94, 0.99, 1.0), ring * 0.85 * in.focus_ring);
+            }
         }
     }
 
     final_rgb = clamp(final_rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     let out_rgb = select(final_rgb, srgb_to_linear(final_rgb), scene.target_is_srgb > 0.5);
     return vec4<f32>(out_rgb * in.alpha, in.alpha);
+}
+
+// Separate entry points keep the lighter 15-shell shading a pipeline-time choice.
+@fragment
+fn fs_main(in: BubbleOut) -> @location(0) vec4<f32> {
+    return shade_bubble(in, false);
+}
+
+@fragment
+fn fs_burst(in: BubbleOut) -> @location(0) vec4<f32> {
+    return shade_bubble(in, true);
 }

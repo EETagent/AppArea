@@ -9,10 +9,7 @@ use std::time::Instant;
 use tracing_subscriber::EnvFilter;
 
 use apparea::app::{LaunchOptions, run_app};
-use apparea::cache::icon_pack::{
-    IconPackCache, IconWriteItem, analyze_straight_rgba, apply_smart_backdrop,
-    generate_monogram_icon,
-};
+use apparea::cache::icon_pack::{DecodedIcon, IconPackCache};
 use apparea::config::settings::VitaSettings;
 use apparea::config::themes::ThemeRegistry;
 use apparea::engine::layout::Size2;
@@ -115,22 +112,13 @@ fn run_cache_benchmark(use_mock: bool) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&temp_dir);
     let cache = IconPackCache::open(&temp_dir);
 
-    let mut items = Vec::with_capacity(page0_count);
-    for app in &apps[..page0_count] {
-        let raw = backend
-            .extract_icon_rgba8(app)
-            .unwrap_or_else(|| generate_monogram_icon(&app.name, &app.id));
-        let flags = analyze_straight_rgba(&raw);
-        let adapted = apply_smart_backdrop(&raw, flags, true);
-        items.push(IconWriteItem {
-            app_id: app.id.clone(),
-            exec_path: app.exec_path.clone(),
-            auto_backdrop: true,
-            mtime_ns: app.mtime_ns,
-            adapted_rgba8: adapted,
-            flags,
-        });
-    }
+    let items: Vec<_> = apps[..page0_count]
+        .iter()
+        .map(|app| {
+            DecodedIcon::from_raw(app, backend.extract_icon_rgba8(app), true)
+                .into_write_item(app, true)
+        })
+        .collect();
 
     let t_encode = Instant::now();
     cache
@@ -226,7 +214,8 @@ fn main() -> ExitCode {
             engine.snap_to_steady_state(0, vp, &settings);
             engine.step(0.016, vp, &settings);
 
-            if let Err(e) = exporter.render_to_png(out_png, 1280, 720, 1.0, &engine, &settings, &themes)
+            if let Err(e) =
+                exporter.render_to_png(out_png, 1280, 720, 1.0, &engine, &settings, &themes)
             {
                 eprintln!("--dump-frame failed: {e}");
                 return ExitCode::FAILURE;
@@ -236,7 +225,11 @@ fn main() -> ExitCode {
 
         if let Some(ref dir) = cli.dump_turntable {
             match exporter.export_turntable(dir, &backend, theme_id) {
-                Ok(files) => println!("DUMPED_TURNTABLE count={} dir={}", files.len(), dir.display()),
+                Ok(files) => println!(
+                    "DUMPED_TURNTABLE count={} dir={}",
+                    files.len(),
+                    dir.display()
+                ),
                 Err(e) => {
                     eprintln!("--dump-turntable failed: {e}");
                     return ExitCode::FAILURE;
@@ -257,7 +250,11 @@ fn main() -> ExitCode {
         if let Some(ref dir) = cli.export_folders {
             match exporter.export_folder_showcase(dir, &backend) {
                 Ok(files) => {
-                    println!("EXPORTED_FOLDERS count={} dir={}", files.len(), dir.display());
+                    println!(
+                        "EXPORTED_FOLDERS count={} dir={}",
+                        files.len(),
+                        dir.display()
+                    );
                 }
                 Err(e) => {
                     eprintln!("--export-folders failed: {e}");

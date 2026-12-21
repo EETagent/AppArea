@@ -112,24 +112,23 @@ impl Default for ThemeRegistry {
 impl ThemeRegistry {
     #[must_use]
     pub fn load_with_custom_dir(custom_dir: Option<&Path>) -> Self {
-        let mut themes = serde_json::from_str::<ThemeFileSchema>(BUILTIN_THEMES_JSON)
-            .map_or_else(
-                |_| {
-                    let p = WavePalette::classic_blue();
-                    vec![ThemeDefinition {
-                        id: "classic_blue".to_owned(),
-                        name_en: "Vita Blue".to_owned(),
-                        name_cs: Some("Vita modrá".to_owned()),
-                        source: "vitaboard".to_owned(),
-                        top_color: p.top_color,
-                        mid_color: p.mid_color,
-                        glow_color: p.glow_color,
-                        bottom_color: p.bottom_color,
-                        ribbon_tint: p.ribbon_tint,
-                    }]
-                },
-                |schema| schema.themes,
-            );
+        let mut themes = serde_json::from_str::<ThemeFileSchema>(BUILTIN_THEMES_JSON).map_or_else(
+            |_| {
+                let p = WavePalette::classic_blue();
+                vec![ThemeDefinition {
+                    id: "classic_blue".to_owned(),
+                    name_en: "Vita Blue".to_owned(),
+                    name_cs: Some("Vita modrá".to_owned()),
+                    source: "vitaboard".to_owned(),
+                    top_color: p.top_color,
+                    mid_color: p.mid_color,
+                    glow_color: p.glow_color,
+                    bottom_color: p.bottom_color,
+                    ribbon_tint: p.ribbon_tint,
+                }]
+            },
+            |schema| schema.themes,
+        );
 
         if let Some(dir) = custom_dir
             && let Ok(entries) = fs::read_dir(dir)

@@ -1,64 +1,15 @@
 // Instanced True 3D Translucent Crystal PS Vita Folder Orbs (1 draw call on procedural coin mesh)
 // Renders a live theme-tinted translucent glass sphere containing up to 10 miniature 3-4-3 app bubbles.
 
-struct SceneUniforms {
-    viewport_size: vec2<f32>,
-    gyro_offset: vec2<f32>,
-    gyro_strength: f32,
-    coin_thickness: f32,
-    lens_refraction: f32,
-    specular_intensity: f32,
-    specular_size: f32,
-    rim_fresnel_glow: f32,
-    bottom_bounce_glow: f32,
-    back_frost_opacity: f32,
-    icon_crop_zoom: f32,
-    icon_vibrancy: f32,
-    target_is_srgb: f32,
-    _pad0: f32,
-    theme_tint: vec4<f32>,
-    theme_deep: vec4<f32>,
-};
-
-struct FolderBubbleInstance {
-    center_px: vec2<f32>,
-    squash_xy: vec2<f32>,
-    radius_px: f32,
-    scale: f32,
-    alpha: f32,
-    hover_glow: f32,
-    rot_x: f32,
-    rot_y: f32,
-    rot_z: f32,
-    z_slice_base: f32,
-    z_slice_width: f32,
-    focus_ring: f32,
+struct CoinInstance {
+    transform: CoinTransform,
     merge_highlight: f32,
     mini_count: u32,
-    // Packed up to 10 icon_array layer indices across 3 vec4<u32> words (16-byte aligned)
-    mini_layers_0: vec4<u32>,
-    mini_layers_1: vec4<u32>,
-    mini_layers_2: vec4<u32>,
+    mini_layers: array<u32, 12>,
 };
-
-@group(0) @binding(0)
-var<uniform> scene: SceneUniforms;
 
 @group(0) @binding(1)
-var<storage, read> instances: array<FolderBubbleInstance>;
-
-@group(1) @binding(0)
-var icon_array: texture_2d_array<f32>;
-
-@group(1) @binding(1)
-var icon_sampler: sampler;
-
-struct BubbleVertex {
-    @location(0) position: vec3<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(3) part_id: f32,
-};
+var<storage, read> instances: array<CoinInstance>;
 
 struct FolderOut {
     @builtin(position) position: vec4<f32>,
@@ -73,61 +24,6 @@ struct FolderOut {
     @location(8) merge_highlight: f32,
     @location(9) @interpolate(flat) instance_idx: u32,
 };
-
-fn rotation_xyz(rx: f32, ry: f32, rz: f32) -> mat3x3<f32> {
-    let cx = cos(rx);
-    let sx = sin(rx);
-    let cy = cos(ry);
-    let sy = sin(ry);
-    let cz = cos(rz);
-    let sz = sin(rz);
-
-    let mx = mat3x3<f32>(
-        vec3<f32>(1.0, 0.0, 0.0),
-        vec3<f32>(0.0, cx, sx),
-        vec3<f32>(0.0, -sx, cx),
-    );
-    let my = mat3x3<f32>(
-        vec3<f32>(cy, 0.0, -sy),
-        vec3<f32>(0.0, 1.0, 0.0),
-        vec3<f32>(sy, 0.0, cy),
-    );
-    let mz = mat3x3<f32>(
-        vec3<f32>(cz, sz, 0.0),
-        vec3<f32>(-sz, cz, 0.0),
-        vec3<f32>(0.0, 0.0, 1.0),
-    );
-    return mz * my * mx;
-}
-
-fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
-    let clamped = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
-    let low = clamped / 12.92;
-    let high = pow((clamped + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
-    return select(low, high, clamped > vec3<f32>(0.04045));
-}
-
-fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
-    let clamped = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
-    let low = clamped * 12.92;
-    let high = 1.055 * pow(clamped, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
-    return select(low, high, clamped > vec3<f32>(0.0031308));
-}
-
-fn mini_layer_at(inst: FolderBubbleInstance, idx: u32) -> u32 {
-    switch idx {
-        case 0u: { return inst.mini_layers_0.x; }
-        case 1u: { return inst.mini_layers_0.y; }
-        case 2u: { return inst.mini_layers_0.z; }
-        case 3u: { return inst.mini_layers_0.w; }
-        case 4u: { return inst.mini_layers_1.x; }
-        case 5u: { return inst.mini_layers_1.y; }
-        case 6u: { return inst.mini_layers_1.z; }
-        case 7u: { return inst.mini_layers_1.w; }
-        case 8u: { return inst.mini_layers_2.x; }
-        default: { return inst.mini_layers_2.y; }
-    }
-}
 
 fn mini_slot_pos(idx: u32) -> vec2<f32> {
     switch idx {
@@ -146,47 +42,20 @@ fn mini_slot_pos(idx: u32) -> vec2<f32> {
 
 @vertex
 fn vs_main(v: BubbleVertex, @builtin(instance_index) iid: u32) -> FolderOut {
-    let inst = instances[iid];
+    let inst = instances[iid].transform;
 
-    let thickness_mul = max(0.25, scene.coin_thickness / 0.15);
-    let scale_vec = vec3<f32>(inst.squash_xy.x, inst.squash_xy.y, thickness_mul);
-    let local_p = v.position * scale_vec;
-    let local_n = normalize(v.normal / scale_vec);
-
-    let rot = rotation_xyz(inst.rot_x, inst.rot_y, inst.rot_z);
-    let rot_p = rot * local_p;
-    let rot_n = normalize(rot * local_n);
-
-    let cam_dist = 4.65;
-    let inv_z = cam_dist / max(0.65, cam_dist - rot_p.z);
-    let proj_xy = rot_p.xy * inv_z;
-
-    let effective_r = inst.radius_px * inst.scale;
-    let px = vec2<f32>(
-        inst.center_px.x + proj_xy.x * effective_r,
-        inst.center_px.y - proj_xy.y * effective_r,
-    );
-
-    let vp = max(scene.viewport_size, vec2<f32>(1.0));
-    let ndc = vec2<f32>(
-        (px.x / vp.x) * 2.0 - 1.0,
-        1.0 - (px.y / vp.y) * 2.0,
-    );
-
-    let norm_depth = clamp(0.5 - rot_p.z * 0.32, 0.02, 0.98);
-    let ndc_z = inst.z_slice_base + norm_depth * inst.z_slice_width;
-
+    let projected = project_coin(v, inst);
     var out: FolderOut;
-    out.position = vec4<f32>(ndc, ndc_z, 1.0);
-    out.world_normal = rot_n;
+    out.position = projected.position;
+    out.world_normal = projected.world_normal;
     out.local_pos = v.position;
     out.part_id = v.part_id;
-    out.view_dir = normalize(vec3<f32>(-rot_p.xy * 0.22, cam_dist - rot_p.z));
+    out.view_dir = projected.view_dir;
     out.alpha = inst.alpha;
     out.hover_glow = inst.hover_glow;
     out.rot_xy = vec2<f32>(inst.rot_x, inst.rot_y);
     out.focus_ring = inst.focus_ring;
-    out.merge_highlight = inst.merge_highlight;
+    out.merge_highlight = instances[iid].merge_highlight;
     out.instance_idx = iid;
     return out;
 }
@@ -280,7 +149,7 @@ fn fs_main(in: FolderOut) -> @location(0) vec4<f32> {
                         vec2<f32>(0.008),
                         vec2<f32>(0.992),
                     );
-                    let layer = i32(mini_layer_at(inst, i));
+                    let layer = i32(inst.mini_layers[i]);
                     let sampled_lin = textureSampleLevel(icon_array, icon_sampler, m_uv, layer, 2.0).rgb;
                     var ic = linear_to_srgb(sampled_lin);
                     let luma = dot(ic, vec3<f32>(0.2126, 0.7152, 0.0722));

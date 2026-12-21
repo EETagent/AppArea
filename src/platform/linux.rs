@@ -94,7 +94,18 @@ impl LinuxBackend {
             .filter(|tok| {
                 !matches!(
                     tok.as_str(),
-                    "%f" | "%F" | "%u" | "%U" | "%d" | "%D" | "%n" | "%N" | "%i" | "%c" | "%k" | "%v" | "%m"
+                    "%f" | "%F"
+                        | "%u"
+                        | "%U"
+                        | "%d"
+                        | "%D"
+                        | "%n"
+                        | "%N"
+                        | "%i"
+                        | "%c"
+                        | "%k"
+                        | "%v"
+                        | "%m"
                 )
             })
             .collect();
@@ -128,7 +139,8 @@ impl LinuxBackend {
         let scale = sx.min(sy);
         let tx = (ICON_SIZE as f32 - tree_size.width() * scale) * 0.5;
         let ty = (ICON_SIZE as f32 - tree_size.height() * scale) * 0.5;
-        let transform = resvg::tiny_skia::Transform::from_scale(scale, scale).post_translate(tx, ty);
+        let transform =
+            resvg::tiny_skia::Transform::from_scale(scale, scale).post_translate(tx, ty);
         resvg::render(&tree, transform, &mut pixmap.as_mut());
 
         let mut rgba = pixmap.take();
@@ -149,7 +161,10 @@ impl LinuxBackend {
         let Ok((conn, _screen_num)) = x11rb::connect(None) else {
             return;
         };
-        let Ok(wm_state) = conn.intern_atom(false, b"_NET_WM_STATE").and_then(|c| c.reply()) else {
+        let Ok(wm_state) = conn
+            .intern_atom(false, b"_NET_WM_STATE")
+            .and_then(|c| c.reply())
+        else {
             return;
         };
         let mut atoms = Vec::new();
@@ -209,7 +224,14 @@ impl LinuxBackend {
             return false;
         };
         let Ok(prop) = conn
-            .get_property(false, root, client_list_atom.atom, AtomEnum::WINDOW, 0, 4096)
+            .get_property(
+                false,
+                root,
+                client_list_atom.atom,
+                AtomEnum::WINDOW,
+                0,
+                4096,
+            )
             .and_then(|c| c.reply())
         else {
             return false;
@@ -332,7 +354,8 @@ impl PlatformBackend for LinuxBackend {
 
     fn launch_app(&self, app: &AppEntry) -> Result<LaunchedAppHandle, PlatformError> {
         let mut cmd = if app.is_terminal {
-            let term = std::env::var("TERMINAL").unwrap_or_else(|_| "x-terminal-emulator".to_owned());
+            let term =
+                std::env::var("TERMINAL").unwrap_or_else(|_| "x-terminal-emulator".to_owned());
             let mut c = Command::new(term);
             c.arg("-e").arg(&app.exec_path).args(&app.exec_args);
             c

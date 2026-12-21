@@ -6,9 +6,7 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSImage, NSMenu, NSMenuItem,
-};
+use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSImage, NSMenu, NSMenuItem};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGImageAlphaInfo,
     CGImageByteOrderInfo, kCGColorSpaceSRGB,
@@ -281,12 +279,8 @@ impl MacOsDockController {
                 sel!(dockRescanApps:),
                 target_obj,
             );
-            let item_sort_az = make_menu_item(
-                mtm,
-                l10n.menu_sort_az(),
-                sel!(dockSortAppsAz:),
-                target_obj,
-            );
+            let item_sort_az =
+                make_menu_item(mtm, l10n.menu_sort_az(), sel!(dockSortAppsAz:), target_obj);
             let item_reset_order = make_menu_item(
                 mtm,
                 l10n.menu_reset_layout_order(),
@@ -564,8 +558,7 @@ fn build_empty_macos_dock_ns_image(size: usize) -> Option<Retained<NSImage>> {
     let srgb_name = unsafe { kCGColorSpaceSRGB };
     let color_space =
         CGColorSpace::with_name(Some(srgb_name)).or_else(CGColorSpace::new_device_rgb)?;
-    let bitmap_info =
-        CGImageAlphaInfo::PremultipliedLast.0 | CGImageByteOrderInfo::Order32Big.0;
+    let bitmap_info = CGImageAlphaInfo::PremultipliedLast.0 | CGImageByteOrderInfo::Order32Big.0;
     let bytes_per_row = size * 4;
 
     // SAFETY: `pixels` holds `bytes_per_row * size` writable bytes and remains alive and unmoved
@@ -624,7 +617,11 @@ mod tests {
         // Outer corners are transparent margin
         assert_eq!(rgba[3], 0, "top-left corner must be transparent");
         let br_off = ((size - 1) * size + (size - 1)) * 4;
-        assert_eq!(rgba[br_off + 3], 0, "bottom-right corner must be transparent");
+        assert_eq!(
+            rgba[br_off + 3],
+            0,
+            "bottom-right corner must be transparent"
+        );
 
         // Center pixel is solid neutral light alabaster/silver (blank tile, no artwork)
         let center_off = ((size / 2) * size + (size / 2)) * 4;
@@ -650,9 +647,9 @@ mod tests {
                         let a = f32::from(rgba[sp + 3]) / 255.0;
                         let dp = (y * w + (panel * size + x)) * 4;
                         for c in 0..3 {
-                            img[dp + c] =
-                                (f32::from(rgba[sp + c]) * a + f32::from(bg[c]) * (1.0 - a)).round()
-                                    as u8;
+                            img[dp + c] = (f32::from(rgba[sp + c]) * a
+                                + f32::from(bg[c]) * (1.0 - a))
+                                .round() as u8;
                         }
                         img[dp + 3] = 255;
                     }
@@ -682,37 +679,31 @@ mod tests {
                 }
             });
 
-            let controller =
-                MacOsDockController::start(L10n::new(AppLanguage::En), true, cb)
-                    .expect("controller should start on main thread");
+            let controller = MacOsDockController::start(L10n::new(AppLanguage::En), true, cb)
+                .expect("controller should start on main thread");
 
             let dummy = DummyDockDelegate::new(mtm);
             let dummy_obj: &AnyObject = &dummy;
             install_delegate_methods_on_class(dummy_obj.class());
             assert!(dummy.respondsToSelector(sel!(applicationDockMenu:)));
-            assert!(dummy.respondsToSelector(sel!(applicationShouldHandleReopen:hasVisibleWindows:)));
+            assert!(
+                dummy.respondsToSelector(sel!(applicationShouldHandleReopen:hasVisibleWindows:))
+            );
             assert!(dummy.respondsToSelector(sel!(applicationDidHide:)));
 
             let app = NSApplication::sharedApplication(mtm);
             // SAFETY: Installed `applicationDockMenu:` returning autoreleased `NSMenu*`.
-            let menu_ptr: *mut NSMenu =
-                unsafe { msg_send![&*dummy, applicationDockMenu: &*app] };
+            let menu_ptr: *mut NSMenu = unsafe { msg_send![&*dummy, applicationDockMenu: &*app] };
             assert!(!menu_ptr.is_null());
             // SAFETY: Non-null valid autoreleased `NSMenu` returned by `dock_menu_imp`.
             let menu: &NSMenu = unsafe { &*menu_ptr };
             // 5 custom actions + 1 separator (no duplicate Quit — macOS appends Options/Hide/Quit)
             assert_eq!(menu.numberOfItems(), 6);
-            assert_eq!(
-                controller.item_toggle.title().to_string(),
-                "Show AppArea"
-            );
+            assert_eq!(controller.item_toggle.title().to_string(), "Show AppArea");
 
             // Refresh labels -> visible + Czech
             controller.refresh_labels(L10n::new(AppLanguage::Cs), true);
-            assert_eq!(
-                controller.item_toggle.title().to_string(),
-                "Skrýt AppArea"
-            );
+            assert_eq!(controller.item_toggle.title().to_string(), "Skrýt AppArea");
             assert_eq!(
                 controller.item_settings.title().to_string(),
                 "Nastavení AppArea..."
@@ -734,10 +725,14 @@ mod tests {
             // Simulate clicking each Dock menu item target selector
             // SAFETY: Selectors are defined on `VitaDockMenuTarget`.
             unsafe {
-                let (): () = msg_send![&*controller.target, dockOpenSettings: ptr::null::<AnyObject>()];
-                let (): () = msg_send![&*controller.target, dockRescanApps: ptr::null::<AnyObject>()];
-                let (): () = msg_send![&*controller.target, dockSortAppsAz: ptr::null::<AnyObject>()];
-                let (): () = msg_send![&*controller.target, dockResetLayoutOrder: ptr::null::<AnyObject>()];
+                let (): () =
+                    msg_send![&*controller.target, dockOpenSettings: ptr::null::<AnyObject>()];
+                let (): () =
+                    msg_send![&*controller.target, dockRescanApps: ptr::null::<AnyObject>()];
+                let (): () =
+                    msg_send![&*controller.target, dockSortAppsAz: ptr::null::<AnyObject>()];
+                let (): () =
+                    msg_send![&*controller.target, dockResetLayoutOrder: ptr::null::<AnyObject>()];
             }
 
             {

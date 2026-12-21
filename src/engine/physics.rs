@@ -1,25 +1,18 @@
+mod frame;
+mod step;
+
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 
 use crate::config::settings::VitaSettings;
 use crate::config::{AppEntry, FolderEntry, GridItem, LayoutState, MAX_FOLDER_ITEMS};
-use crate::engine::animation::{
-    LaunchAnimationPhase, LaunchAnimationState, build_launching_bubble_state, smootherstep,
-    smoothstep, solve_c1_settle_target,
-};
-use crate::engine::folder::{
-    ContextMenuAction, ContextMenuState, FolderBubbleRenderState, FrameRenderSnapshot,
-    OpenFolderRenderState, OpenFolderState, TitleEditKey,
-};
+use crate::engine::animation::{LaunchAnimationPhase, LaunchAnimationState};
+use crate::engine::folder::{ContextMenuAction, ContextMenuState, OpenFolderState, TitleEditKey};
 use crate::engine::layout::{
     EditChromeMetrics, FocusDir, FolderViewMetrics, Point2, Size2, VitaGridMetrics,
 };
 
-const MAX_FRAME_DT: f64 = 0.033;
-const MAX_SUBSTEP_DT: f64 = 1.0 / 240.0;
 const TOUCH_LIFT_VISUAL_OFFSET_Y: f64 = -12.0; // +12pt upward so finger does not obscure drop slot
-const REORDER_GAP_DWELL_SECS: f64 = 0.14;
-const FOLDER_DRAG_OUT_DWELL_SECS: f64 = 0.18;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SoundCue {
@@ -67,9 +60,10 @@ pub struct RipplePulse {
     pub intensity: f32,
 }
 
-#[derive(Debug, Clone)]
-pub struct BubbleRenderState {
-    pub app_id: String,
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BubbleRenderState<'a> {
+    pub app_id: &'a str,
+    pub name: &'a str,
     pub global_index: usize,
     pub page: usize,
     pub screen_center: Point2,
@@ -437,30 +431,20 @@ impl VitaPhysicsEngine {
 
     #[must_use]
     pub fn find_app_anywhere(&self, app_id: &str) -> Option<&AppEntry> {
-        for item in &self.items {
-            match item {
-                GridItem::App(app) if app.id == app_id => return Some(app),
-                GridItem::Folder(folder) => {
-                    if let Some(app) = folder.apps.iter().find(|a| a.id == app_id) {
-                        return Some(app);
-                    }
-                }
-                GridItem::App(_) => {}
-            }
-        }
-        self.launching_app.as_ref().filter(|a| a.id == app_id)
+        self.items
+            .iter()
+            .flat_map(GridItem::apps)
+            .chain(&self.launching_app)
+            .find(|app| app.id == app_id)
     }
 
     #[must_use]
     pub fn all_apps_flat(&self) -> Vec<AppEntry> {
-        let mut out = Vec::new();
-        for item in &self.items {
-            match item {
-                GridItem::App(app) => out.push(app.clone()),
-                GridItem::Folder(folder) => out.extend(folder.apps.iter().cloned()),
-            }
-        }
-        out
+        self.items
+            .iter()
+            .flat_map(GridItem::apps)
+            .cloned()
+            .collect()
     }
 
     fn allocate_folder_id_and_name(&mut self) -> (String, String) {
@@ -1034,10 +1018,7 @@ impl VitaPhysicsEngine {
         let GridItem::Folder(folder) = self.items.remove(folder_idx) else {
             return false;
         };
-        let origin_pos = self
-            .bodies
-            .remove(folder_id)
-            .map_or([0.0, 0.0], |b| b.pos);
+        let origin_pos = self.bodies.remove(folder_id).map_or([0.0, 0.0], |b| b.pos);
 
         for (offset, app) in folder.apps.into_iter().enumerate() {
             let entry = self
@@ -1129,7 +1110,13 @@ impl VitaPhysicsEngine {
             }
             ContextMenuAction::RemoveFromFolder => {
                 if let Some(fid) = menu.in_folder_id {
-                    let _ = self.remove_app_from_folder(&fid, &menu.target_id, true, viewport, settings);
+                    let _ = self.remove_app_from_folder(
+                        &fid,
+                        &menu.target_id,
+                        true,
+                        viewport,
+                        settings,
+                    );
                 }
             }
             ContextMenuAction::LaunchApp => {
@@ -1162,7 +1149,11 @@ impl VitaPhysicsEngine {
         let candidate_id = self
             .items
             .get(start..end)
-            .and_then(|slice| slice.iter().find_map(|it| it.as_app().map(|a| a.id.clone())))
+            .and_then(|slice| {
+                slice
+                    .iter()
+                    .find_map(|it| it.as_app().map(|a| a.id.clone()))
+            })
             .or_else(|| {
                 self.items
                     .iter()
@@ -1221,7 +1212,8 @@ impl VitaPhysicsEngine {
         if let Some(open) = self.open_folder.as_ref().filter(|f| !f.is_closing) {
             let folder_id = open.folder_id.clone();
             let fm = FolderViewMetrics::new(viewport, settings);
-            if let Some((app_id, center)) = self.hit_test_open_folder_bubble(point, viewport, settings)
+            if let Some((app_id, center)) =
+                self.hit_test_open_folder_bubble(point, viewport, settings)
             {
                 let (badge_center, _) =
                     EditChromeMetrics::ellipsis_badge_for_bubble(center, fm.bubble_radius);
@@ -1303,10 +1295,7 @@ impl VitaPhysicsEngine {
         for (idx, item) in self.items.iter().enumerate() {
             let geom = metrics.geometry(idx);
             let page_delta = geom.page as f64 - self.scroll_offset;
-            let target = [
-                geom.position.x,
-                geom.position.y + page_delta * page_pitch,
-            ];
+            let target = [geom.position.x, geom.position.y + page_delta * page_pitch];
             let from_center = [target[0] - center[0], target[1] - center[1]];
             let len = from_center[0].hypot(from_center[1]);
             let radial_dir = if len > 1.0 {
@@ -1386,10 +1375,7 @@ impl VitaPhysicsEngine {
         for (idx, item) in self.items.iter().enumerate() {
             let geom = metrics.geometry(idx);
             let page_delta = geom.page as f64 - self.scroll_offset;
-            let target = [
-                geom.position.x,
-                geom.position.y + page_delta * page_pitch,
-            ];
+            let target = [geom.position.x, geom.position.y + page_delta * page_pitch];
             if let Some(body) = self.bodies.get_mut(item.id()) {
                 body.pos = target;
                 body.vel = [0.0, 0.0];
@@ -1525,18 +1511,14 @@ impl VitaPhysicsEngine {
         }
     }
 
-    #[must_use]
-    pub fn active_ripples(&self) -> Vec<RipplePulse> {
-        self.ripples
-            .iter()
-            .map(|r| RipplePulse {
-                center: r.center,
-                start_radius: r.start_radius,
-                end_radius: r.end_radius,
-                progress: (r.elapsed / r.duration.max(0.001)).clamp(0.0, 1.0) as f32,
-                intensity: r.intensity,
-            })
-            .collect()
+    pub fn active_ripples(&self) -> impl ExactSizeIterator<Item = RipplePulse> + '_ {
+        self.ripples.iter().map(|r| RipplePulse {
+            center: r.center,
+            start_radius: r.start_radius,
+            end_radius: r.end_radius,
+            progress: (r.elapsed / r.duration.max(0.001)).clamp(0.0, 1.0) as f32,
+            intensity: r.intensity,
+        })
     }
 
     // ---- Scrolling & Paging ----
@@ -1549,7 +1531,11 @@ impl VitaPhysicsEngine {
         let max_page = metrics.page_count(self.items.len()).saturating_sub(1);
         let clamped = page.min(max_page);
         if clamped != self.current_page {
-            let dir = if clamped > self.current_page { 1.0 } else { -1.0 };
+            let dir = if clamped > self.current_page {
+                1.0
+            } else {
+                -1.0
+            };
             self.current_page = clamped;
             self.scroll_velocity += dir * 1.95;
             self.inject_scroll_tilt_kick(dir, 1.5 * settings.tilt_angle_strength);
@@ -1663,11 +1649,8 @@ impl VitaPhysicsEngine {
 
     fn hit_test_context_menu_row(&self, point: Point2, viewport: Size2) -> Option<usize> {
         let menu = self.context_menu.as_ref()?;
-        let (card, row_h) = EditChromeMetrics::popup_menu_rect(
-            menu.anchor_badge,
-            menu.actions.len(),
-            viewport,
-        );
+        let (card, row_h) =
+            EditChromeMetrics::popup_menu_rect(menu.anchor_badge, menu.actions.len(), viewport);
         if !card.contains(point) {
             return None;
         }
@@ -1780,7 +1763,12 @@ impl VitaPhysicsEngine {
         None
     }
 
-    pub fn handle_pointer_moved(&mut self, point: Point2, viewport: Size2, settings: &VitaSettings) {
+    pub fn handle_pointer_moved(
+        &mut self,
+        point: Point2,
+        viewport: Size2,
+        settings: &VitaSettings,
+    ) {
         self.hover_enabled = true;
         self.focused_index = None;
         if let Some(open) = &mut self.open_folder {
@@ -2041,12 +2029,10 @@ impl VitaPhysicsEngine {
         // Inside opened folder
         if self.is_folder_open() {
             let fm = FolderViewMetrics::new(viewport, settings);
-            if let Some((id, center)) = self.hit_test_open_folder_bubble(point, viewport, settings) {
+            if let Some((id, center)) = self.hit_test_open_folder_bubble(point, viewport, settings)
+            {
                 self.press_bubble_body(&id, point, center, fm.bubble_radius, settings, true);
-                return TouchPressTarget::Bubble {
-                    app_id: id,
-                    center,
-                };
+                return TouchPressTarget::Bubble { app_id: id, center };
             }
             return TouchPressTarget::Background;
         }
@@ -2062,10 +2048,7 @@ impl VitaPhysicsEngine {
 
         if let Some((id, center)) = self.hit_test_bubble(point, viewport, settings) {
             self.press_bubble_body(&id, point, center, metrics.bubble_radius, settings, true);
-            return TouchPressTarget::Bubble {
-                app_id: id,
-                center,
-            };
+            return TouchPressTarget::Bubble { app_id: id, center };
         }
         TouchPressTarget::Background
     }
@@ -2197,7 +2180,8 @@ impl VitaPhysicsEngine {
         // Inside opened folder
         if self.is_folder_open() {
             let fm = FolderViewMetrics::new(viewport, settings);
-            if let Some((id, center)) = self.hit_test_open_folder_bubble(point, viewport, settings) {
+            if let Some((id, center)) = self.hit_test_open_folder_bubble(point, viewport, settings)
+            {
                 self.press_bubble_body(&id, point, center, fm.bubble_radius, settings, false);
                 return true;
             }
@@ -2544,12 +2528,7 @@ impl VitaPhysicsEngine {
         }
     }
 
-    pub fn move_keyboard_focus(
-        &mut self,
-        dir: FocusDir,
-        viewport: Size2,
-        settings: &VitaSettings,
-    ) {
+    pub fn move_keyboard_focus(&mut self, dir: FocusDir, viewport: Size2, settings: &VitaSettings) {
         if self.launch_state.is_some() || self.is_dismissing {
             return;
         }
@@ -2662,14 +2641,10 @@ impl VitaPhysicsEngine {
                 .map(|a| a.id.clone());
             if let Some(id) = app_id {
                 let fm = FolderViewMetrics::new(viewport, settings);
-                let center = self
-                    .bodies
-                    .get(&id)
-                    .filter(|b| b.initialized)
-                    .map_or_else(
-                        || fm.slot_position(member_idx).2,
-                        |b| Point2::new(b.pos[0], b.pos[1]),
-                    );
+                let center = self.bodies.get(&id).filter(|b| b.initialized).map_or_else(
+                    || fm.slot_position(member_idx).2,
+                    |b| Point2::new(b.pos[0], b.pos[1]),
+                );
                 self.trigger_launch_by_id(&id, center, fm.bubble_radius, settings);
                 return true;
             }
@@ -2806,7 +2781,12 @@ impl VitaPhysicsEngine {
         settings: &VitaSettings,
     ) {
         self.snap_to_steady_state(0, viewport, settings);
-        let Some(app) = self.items.get(app_index).and_then(GridItem::as_app).cloned() else {
+        let Some(app) = self
+            .items
+            .get(app_index)
+            .and_then(GridItem::as_app)
+            .cloned()
+        else {
             return;
         };
         let metrics = VitaGridMetrics::new(viewport, settings);
@@ -2877,1523 +2857,6 @@ impl VitaPhysicsEngine {
         {
             self.set_grid_items(reconciled);
         }
-    }
-
-    // ---- Substepped Frame-Rate-Invariant Simulation Step ----
-
-    pub fn step(&mut self, raw_dt: f64, viewport: Size2, settings: &VitaSettings) {
-        let clamped_dt = raw_dt.clamp(1.0 / 1000.0, MAX_FRAME_DT);
-
-        // Handle single-frame transparent GPU flush before hiding window
-        if self.pending_dismiss_finish_frames > 0 {
-            self.pending_dismiss_finish_frames -= 1;
-            self.background_alpha = 0.0;
-            self.ui_chrome_alpha = 0.0;
-            if self.pending_dismiss_finish_frames == 0 {
-                let via_launch = self.dismissed_via_launch;
-                self.is_hidden = true;
-                self.is_dismissing = false;
-                self.is_opening = false;
-                self.launch_state = None;
-                self.launching_app = None;
-                self.open_folder = None;
-                self.edit_mode = false;
-                self.edit_mode_alpha = 0.0;
-                self.context_menu = None;
-                self.flush_pending_rescan_if_idle();
-                self.events
-                    .push(EngineEvent::DismissComplete { via_launch });
-            }
-            return;
-        }
-
-        if self.is_hidden {
-            self.background_alpha = 0.0;
-            self.ui_chrome_alpha = 0.0;
-            return;
-        }
-
-        let substeps = (clamped_dt / MAX_SUBSTEP_DT).ceil().max(1.0) as usize;
-        let dt = clamped_dt / substeps as f64;
-        for _ in 0..substeps {
-            self.step_substep(dt, viewport, settings);
-            if self.pending_dismiss_finish_frames > 0 || self.is_hidden {
-                break;
-            }
-        }
-    }
-
-    fn step_substep(&mut self, dt: f64, viewport: Size2, settings: &VitaSettings) {
-        self.elapsed_time += dt;
-        if self.edge_flip_cooldown > 0.0 {
-            self.edge_flip_cooldown -= dt;
-        }
-
-        // Smooth Edit Mode chrome fade
-        let target_edit = if self.edit_mode && !self.is_dismissing && self.launch_state.is_none() {
-            1.0_f32
-        } else {
-            0.0_f32
-        };
-        self.edit_mode_alpha += (target_edit - self.edit_mode_alpha) * (dt * 12.0).min(1.0) as f32;
-        if (self.edit_mode_alpha - target_edit).abs() < 0.002 {
-            self.edit_mode_alpha = target_edit;
-        }
-
-        // Smooth merge-into-folder crystal preview halo
-        let merge_target_is_app = self
-            .merge_target_id
-            .as_deref()
-            .is_some_and(|tid| self.items.iter().any(|it| it.as_app().is_some_and(|a| a.id == tid)));
-        let merge_goal = if merge_target_is_app { 1.0 } else { 0.0 };
-        self.merge_preview_progress +=
-            (merge_goal - self.merge_preview_progress) * (dt * 15.0).min(1.0);
-
-        // Advance pending gap reorder dwell so dragging through the gap swaps cleanly without chasing merge targets
-        if let (Some(drag_id), Some(target_idx)) =
-            (self.dragging_app_id.clone(), self.pending_reorder_idx)
-            && self.dragging_from_folder.is_none()
-            && self.merge_target_id.is_none()
-        {
-            self.pending_reorder_elapsed += dt;
-            if self.pending_reorder_elapsed >= REORDER_GAP_DWELL_SECS {
-                if let Some(cur_idx) = self.items.iter().position(|it| it.id() == drag_id)
-                    && target_idx < self.items.len()
-                    && target_idx != cur_idx
-                {
-                    let moved = self.items.remove(cur_idx);
-                    self.items.insert(target_idx, moved);
-                    self.emit_layout_changed();
-                }
-                self.pending_reorder_idx = None;
-                self.pending_reorder_elapsed = 0.0;
-            }
-        }
-
-        // Advance drag-out-of-folder dwell: holding a folder app outside the giant crystal sphere
-        // pops it seamlessly back onto the home grid while keeping it under the pointer!
-        if let (Some(drag_id), Some(folder_id)) =
-            (self.dragging_app_id.clone(), self.dragging_from_folder.clone())
-        {
-            let fm = FolderViewMetrics::new(viewport, settings);
-            let dragged_center = self.dragged_bubble_center(self.drag_current_pointer);
-            if fm.is_inside_sphere(dragged_center) {
-                self.drag_outside_folder_elapsed = 0.0;
-            } else {
-                self.drag_outside_folder_elapsed += dt;
-                if self.drag_outside_folder_elapsed >= FOLDER_DRAG_OUT_DWELL_SECS {
-                    self.dragging_from_folder = None;
-                    self.drag_outside_folder_elapsed = 0.0;
-                    let _ = self.remove_app_from_folder(
-                        &folder_id,
-                        &drag_id,
-                        true,
-                        viewport,
-                        settings,
-                    );
-                    if self.is_folder_open() {
-                        self.close_open_folder();
-                    }
-                }
-            }
-        }
-
-        // Advance opened folder crystal sphere spring & inline title caret blink
-        if let Some(mut open) = self.open_folder.take() {
-            if open.is_editing_title {
-                open.caret_blink_elapsed += dt;
-            }
-            let target = if open.is_closing { 0.0 } else { 1.0 };
-            let k: f64 = if open.is_closing { 260.0 } else { 215.0 };
-            let c = 2.0 * k.sqrt() * if open.is_closing { 0.86 } else { 0.78 };
-            let acc = (target - open.progress) * k - open.progress_vel * c;
-            open.progress_vel += acc * dt;
-            open.progress = (open.progress + open.progress_vel * dt).clamp(0.0, 1.08);
-
-            let finished_closing = open.is_closing && open.progress <= 0.015;
-            if finished_closing {
-                if let Some(body) = self.bodies.get_mut(&open.folder_id) {
-                    body.squash_vel -= 3.2 * settings.jelly_squash_strength;
-                    body.scale_vel -= 0.9;
-                }
-            } else {
-                if !open.is_closing && (open.progress - 1.0).abs() < 0.001 && open.progress_vel.abs() < 0.005 {
-                    open.progress = 1.0;
-                    open.progress_vel = 0.0;
-                }
-                self.open_folder = Some(open);
-            }
-        }
-
-        let vel_decay = 0.001_f64.powf(dt);
-        self.pointer_velocity[0] *= vel_decay;
-        self.pointer_velocity[1] *= vel_decay;
-
-        // Advance ripples
-        let mut i = self.ripples.len();
-        while i > 0 {
-            i -= 1;
-            self.ripples[i].elapsed += dt;
-            if self.ripples[i].elapsed >= self.ripples[i].duration {
-                self.ripples.remove(i);
-            }
-        }
-
-        // Virtual gyroscope smoothing from active pointer/touch
-        let target_gyro = if let Some(ptr) = self.pointer_location
-            && viewport.width > 1.0
-            && viewport.height > 1.0
-        {
-            [
-                ((ptr.x / viewport.width) * 2.0 - 1.0).clamp(-1.0, 1.0),
-                ((ptr.y / viewport.height) * 2.0 - 1.0).clamp(-1.0, 1.0),
-            ]
-        } else {
-            [0.0, 0.0]
-        };
-        let gyro_k = (dt * 6.5).min(1.0);
-        self.gyro_smooth[0] += (target_gyro[0] - self.gyro_smooth[0]) * gyro_k;
-        self.gyro_smooth[1] += (target_gyro[1] - self.gyro_smooth[1]) * gyro_k;
-        self.gyro_offset = [self.gyro_smooth[0] as f32, self.gyro_smooth[1] as f32];
-
-        let metrics = VitaGridMetrics::new(viewport, settings);
-        let max_page_idx = metrics.page_count(self.items.len()).saturating_sub(1);
-        if self.current_page > max_page_idx {
-            self.current_page = max_page_idx;
-        }
-        let max_page = max_page_idx as f64;
-
-        // 1. Page scroll spring
-        if !self.is_actively_scrolling && self.launch_state.is_none() && !self.is_dismissing {
-            let target_page = (self.current_page as f64).clamp(0.0, max_page);
-            let k = settings.page_snap_stiffness;
-            let c = 2.0 * k.sqrt() * 0.80;
-            let disp = self.scroll_offset - target_page;
-            let acc = -k * disp - c * self.scroll_velocity;
-            self.scroll_velocity += acc * dt;
-            self.scroll_offset += self.scroll_velocity * dt;
-
-            if disp.abs() < 0.0004 && self.scroll_velocity.abs() < 0.0018 {
-                self.scroll_offset = target_page;
-                self.scroll_velocity = 0.0;
-            }
-        }
-
-        // 2. Entrance / Mirror Dismiss envelopes
-        let dismiss_duration = (settings.background_fade_duration * 0.86).max(0.32);
-        if self.is_opening {
-            self.open_elapsed += dt * settings.enter_speed;
-            let fade_in_dur = (settings.background_fade_duration * 0.45).max(0.14);
-            let t = (self.open_elapsed / fade_in_dur).min(1.0);
-            let ease_out = 1.0 - (1.0 - t).powf(2.35);
-            let blended = self.open_start_bg_alpha + (1.0 - self.open_start_bg_alpha) * ease_out;
-            self.background_alpha = blended as f32;
-            self.ui_chrome_alpha = self.background_alpha;
-            if self.open_elapsed >= 0.95 {
-                self.is_opening = false;
-                self.background_alpha = 1.0;
-                self.ui_chrome_alpha = 1.0;
-            }
-        } else if self.is_dismissing {
-            self.dismiss_elapsed += dt;
-            let t = (self.dismiss_elapsed / dismiss_duration).clamp(0.0, 1.0);
-            let bg_progress = ((t - 0.04) / 0.96).clamp(0.0, 1.0);
-            self.background_alpha =
-                (self.dismiss_start_bg_alpha * (1.0 - smootherstep(0.0, 1.0, bg_progress))) as f32;
-            self.ui_chrome_alpha =
-                (self.dismiss_start_bg_alpha * (1.0 - smootherstep(0.0, 0.55, t))) as f32;
-            if t >= 1.0 {
-                self.background_alpha = 0.0;
-                self.ui_chrome_alpha = 0.0;
-                self.pending_dismiss_finish_frames = 1;
-                return;
-            }
-        }
-
-        // 3. 5-Stage Seamless Cold-Launch State Machine
-        if let Some(mut launch) = self.launch_state.take() {
-            let speed = settings.open_speed.max(0.20);
-            let bg_fade_dur = settings.background_fade_duration.max(0.14);
-            let two_pi = PI * 2.0;
-            let cruise_vel = two_pi * (1.45 * (speed * 0.85).clamp(0.75, 1.35));
-
-            match launch.phase {
-                LaunchAnimationPhase::Idle | LaunchAnimationPhase::Finished => {}
-
-                LaunchAnimationPhase::Spinning { elapsed, duration } => {
-                    let next = elapsed + dt;
-                    let safe_dur = duration.max(0.001);
-                    let spins = f64::from(settings.open_spins.max(1));
-
-                    if launch.uses_readiness_sync {
-                        launch.spin_angular_vel +=
-                            (cruise_vel - launch.spin_angular_vel) * (dt * 4.2).min(1.0);
-                        launch.spin_angle += launch.spin_angular_vel * dt;
-                    } else {
-                        let p = (next / safe_dur).clamp(0.0, 1.0);
-                        let prev_p = (elapsed / safe_dur).clamp(0.0, 1.0);
-                        let prev_angle = spins * two_pi * (1.0 - (1.0 - prev_p).powf(2.15));
-                        let next_angle = spins * two_pi * (1.0 - (1.0 - p).powf(2.15));
-                        launch.spin_angle = next_angle;
-                        launch.spin_angular_vel = (next_angle - prev_angle) / dt.max(1.0 / 240.0);
-                    }
-
-                    if next >= duration {
-                        if !launch.uses_readiness_sync {
-                            self.enter_post_spin_phase(&mut launch, speed, settings);
-                        } else if launch.is_target_app_ready {
-                            let min_total = spins * two_pi;
-                            let (target_angle, settle_dur) = solve_c1_settle_target(
-                                launch.spin_angle,
-                                launch.spin_angular_vel,
-                                min_total,
-                            );
-                            launch.phase = LaunchAnimationPhase::SettlingSpin {
-                                elapsed: 0.0,
-                                duration: settle_dur,
-                                start_angle: launch.spin_angle,
-                                target_angle,
-                            };
-                        } else {
-                            launch.phase = LaunchAnimationPhase::WaitingSpin {
-                                elapsed: 0.0,
-                                angle: launch.spin_angle,
-                                angular_velocity: launch.spin_angular_vel.max(cruise_vel * 0.75),
-                                next_pulse_at: 0.95,
-                            };
-                        }
-                    } else {
-                        launch.phase = LaunchAnimationPhase::Spinning {
-                            elapsed: next,
-                            duration,
-                        };
-                    }
-                }
-
-                LaunchAnimationPhase::WaitingSpin {
-                    elapsed,
-                    angle,
-                    angular_velocity,
-                    mut next_pulse_at,
-                } => {
-                    let next_elapsed = elapsed + dt;
-                    let smooth_vel =
-                        angular_velocity + (cruise_vel - angular_velocity) * (dt * 3.5).min(1.0);
-                    let next_angle = angle + smooth_vel * dt;
-                    launch.spin_angle = next_angle;
-                    launch.spin_angular_vel = smooth_vel;
-
-                    if next_elapsed >= next_pulse_at {
-                        next_pulse_at = next_elapsed + 1.05;
-                        self.spawn_ripple(
-                            Point2::new(viewport.width * 0.5, viewport.height * 0.5),
-                            metrics.bubble_radius * 0.95,
-                            metrics.bubble_radius * 3.1,
-                            0.85,
-                            0.48,
-                        );
-                    }
-
-                    if launch.is_target_app_ready
-                        || next_elapsed >= settings.cold_launch_timeout_secs
-                    {
-                        let (target_angle, settle_dur) =
-                            solve_c1_settle_target(next_angle, smooth_vel, 0.0);
-                        launch.phase = LaunchAnimationPhase::SettlingSpin {
-                            elapsed: 0.0,
-                            duration: settle_dur,
-                            start_angle: next_angle,
-                            target_angle,
-                        };
-                    } else {
-                        launch.phase = LaunchAnimationPhase::WaitingSpin {
-                            elapsed: next_elapsed,
-                            angle: next_angle,
-                            angular_velocity: smooth_vel,
-                            next_pulse_at,
-                        };
-                    }
-                }
-
-                LaunchAnimationPhase::SettlingSpin {
-                    elapsed,
-                    duration,
-                    start_angle,
-                    target_angle,
-                } => {
-                    let next = elapsed + dt;
-                    let p = (next / duration.max(0.001)).clamp(0.0, 1.0);
-                    let ease = 1.0 - (1.0 - p) * (1.0 - p);
-                    launch.spin_angle = start_angle + (target_angle - start_angle) * ease;
-                    if next >= duration {
-                        launch.spin_angle = target_angle;
-                        self.enter_post_spin_phase(&mut launch, speed, settings);
-                    } else {
-                        launch.phase = LaunchAnimationPhase::SettlingSpin {
-                            elapsed: next,
-                            duration,
-                            start_angle,
-                            target_angle,
-                        };
-                    }
-                }
-
-                LaunchAnimationPhase::WindUp { elapsed, duration } => {
-                    let next = elapsed + dt;
-                    if next >= duration {
-                        launch.phase = LaunchAnimationPhase::FlyOut {
-                            elapsed: 0.0,
-                            duration: 0.40 / speed,
-                        };
-                        self.events.push(EngineEvent::FocusLaunchedApp);
-                        if !launch.played_fly_out_sound {
-                            launch.played_fly_out_sound = true;
-                            self.events.push(EngineEvent::Sound(SoundCue::FlyOutWhoosh));
-                        }
-                    } else {
-                        launch.phase = LaunchAnimationPhase::WindUp {
-                            elapsed: next,
-                            duration,
-                        };
-                    }
-                }
-
-                LaunchAnimationPhase::FlyOut { elapsed, duration } => {
-                    let next = elapsed + dt;
-                    let progress = (next / duration.max(0.001)).min(1.0);
-                    if progress >= settings.fly_out_fade_start * 0.52 {
-                        launch.bg_fade_started = true;
-                    }
-                    if next >= duration {
-                        launch.bg_fade_started = true;
-                        launch.phase = LaunchAnimationPhase::FadingOutBackground {
-                            elapsed: 0.0,
-                            duration: bg_fade_dur,
-                        };
-                    } else {
-                        launch.phase = LaunchAnimationPhase::FlyOut {
-                            elapsed: next,
-                            duration,
-                        };
-                    }
-                }
-
-                LaunchAnimationPhase::FadingOutBackground { .. } => {
-                    launch.bg_fade_started = true;
-                }
-            }
-
-            if launch.bg_fade_started {
-                launch.bg_fade_elapsed += dt;
-                let bg_t = (launch.bg_fade_elapsed / bg_fade_dur).min(1.0);
-                self.background_alpha = (1.0 - smootherstep(0.0, 1.0, bg_t)) as f32;
-            }
-            self.ui_chrome_alpha = (self.ui_chrome_alpha - (dt * 6.5 * speed) as f32).max(0.0);
-
-            let is_bubble_done = matches!(
-                launch.phase,
-                LaunchAnimationPhase::FadingOutBackground { .. } | LaunchAnimationPhase::Finished
-            );
-
-            if is_bubble_done && self.background_alpha <= 0.001 {
-                self.background_alpha = 0.0;
-                self.ui_chrome_alpha = 0.0;
-                self.dismissed_via_launch = true;
-                launch.phase = LaunchAnimationPhase::Finished;
-                self.launch_state = Some(launch);
-                self.pending_dismiss_finish_frames = 1;
-                return;
-            }
-            self.launch_state = Some(launch);
-        }
-
-        // 4. Per-bubble Linear + 2-Axis 3D Pendulum Angular Spring Integration
-        let enter_k = settings.enter_spring_stiffness;
-        let enter_damp = settings.enter_overshoot_damping;
-        let follow_k = settings.bubble_follow_stiffness;
-        let follow_damp = settings.bubble_follow_damping;
-        let inertia_strength = settings.scroll_inertia_strength;
-        let tilt_strength = settings.tilt_angle_strength;
-        let wobble_damp_ratio = settings.wobble_damping.clamp(0.10, 0.90);
-        let hover_wobble = settings.hover_wobble_strength;
-        let ambient_amp = settings.ambient_float_amount * 3.8;
-        let hover_strength = settings.hover_magnetic_strength;
-        let jelly_strength = settings.jelly_squash_strength;
-        let ripple_push_strength = settings.neighbor_ripple_push;
-        let cascade_strength = settings.row_cascade_lag;
-        let gyro_strength = settings.gyro_parallax_strength;
-
-        let ang_k = 148.0_f64;
-        let ang_c = 2.0 * ang_k.sqrt() * wobble_damp_ratio;
-
-        let active_source: Option<(String, [f64; 2])> = if let Some(drag_id) = &self.dragging_app_id
-        {
-            self.bodies.get(drag_id).map(|b| (drag_id.clone(), b.pos))
-        } else if self.hover_enabled
-            && let Some(hov_id) = &self.hovered_app_id
-        {
-            self.bodies.get(hov_id).map(|b| (hov_id.clone(), b.pos))
-        } else {
-            None
-        };
-
-        let folder_is_open = self.is_folder_open();
-        let num_rows = metrics.grid.num_rows().max(1);
-        let center_pt = [metrics.center_x, metrics.center_y];
-        let chrome_metrics = EditChromeMetrics::new(viewport, &metrics);
-        let edit_a = f64::from(self.edit_mode_alpha);
-
-        for (idx, item) in self.items.iter().enumerate() {
-            let item_id = item.id();
-            let geom = metrics.geometry(idx);
-            let page_delta = geom.page as f64 - self.scroll_offset;
-            let page_pitch = metrics.page_pitch()
-                + (chrome_metrics.edit_page_pitch() - metrics.page_pitch()) * edit_a;
-            let (slot_pt, edit_zoom) =
-                chrome_metrics.home_slot_transform(geom.position, page_delta, &metrics, edit_a);
-
-            let gyro_shift = [
-                -self.gyro_smooth[0] * 10.0 * gyro_strength,
-                -self.gyro_smooth[1] * 7.5 * gyro_strength,
-            ];
-            let base_target = [slot_pt.x + gyro_shift[0], slot_pt.y + gyro_shift[1]];
-
-            let Some(body) = self.bodies.get_mut(item_id) else {
-                continue;
-            };
-
-            if !body.initialized {
-                body.pos = base_target;
-                body.vel = [0.0, 0.0];
-                body.prev_vel = [0.0, 0.0];
-                body.scale = 1.0;
-                body.scale_vel = 0.0;
-                body.squash = 0.0;
-                body.squash_vel = 0.0;
-                body.hover_glow = 0.0;
-                body.enter_alpha = 1.0;
-                body.initialized = true;
-            }
-
-            if self.is_dismissing {
-                let from_center = [
-                    body.dismiss_start_pos[0] - center_pt[0],
-                    body.dismiss_start_pos[1] - center_pt[1],
-                ];
-                let max_dist = (viewport.width * 0.48)
-                    .hypot(viewport.height * 0.48)
-                    .max(1.0);
-                let len = from_center[0].hypot(from_center[1]);
-                let radial_norm = (len / max_dist).clamp(0.0, 1.0);
-                let radial_dir = if len > 1.0 {
-                    [from_center[0] / len, from_center[1] / len]
-                } else {
-                    [0.0, -1.0]
-                };
-
-                let stagger = (1.0 - radial_norm) * 0.055;
-                let local_dur = (dismiss_duration - stagger).max(0.16);
-                let p = ((self.dismiss_elapsed - stagger) / local_dur).clamp(0.0, 1.0);
-                let zoom_ease = p.powf(1.95);
-
-                body.pos = [
-                    center_pt[0] + from_center[0] * (1.0 + 1.18 * zoom_ease),
-                    center_pt[1] + from_center[1] * (1.0 + 1.18 * zoom_ease),
-                ];
-                body.scale = body.dismiss_start_scale * (1.0 + 1.08 * zoom_ease);
-                body.vel = [0.0, 0.0];
-                body.scale_vel = 0.0;
-
-                let tilt_ease = smootherstep(0.0, 0.85, p);
-                body.rot_x = body.dismiss_start_rot_x
-                    + (-radial_dir[1] * 0.22 - body.dismiss_start_rot_x) * tilt_ease;
-                body.rot_y = body.dismiss_start_rot_y
-                    + (radial_dir[0] * 0.22 - body.dismiss_start_rot_y) * tilt_ease;
-                body.rot_z *= (1.0 - dt * 10.0).max(0.0);
-                body.rot_x_vel = 0.0;
-                body.rot_y_vel = 0.0;
-                body.rot_z_vel = 0.0;
-                body.squash *= (1.0 - dt * 12.0).max(0.0);
-                body.squash_vel = 0.0;
-                body.hover_glow *= (1.0 - dt * 14.0).max(0.0);
-
-                body.dismiss_label_alpha = 1.0 - smootherstep(0.0, 0.34, p);
-                body.dismiss_shadow_alpha = 1.0 - smootherstep(0.0, 0.44, p);
-                body.dismiss_alpha = (1.0 - smootherstep(0.06, 0.88, p)) * body.enter_alpha;
-                continue;
-            }
-
-            if self.dragging_app_id.as_deref() == Some(item_id) {
-                let lift_y = if self.dragging_via_touch {
-                    TOUCH_LIFT_VISUAL_OFFSET_Y
-                } else {
-                    0.0
-                };
-                let drag_target = [
-                    self.drag_current_pointer.x + self.drag_grab_offset.x,
-                    self.drag_current_pointer.y + self.drag_grab_offset.y + lift_y,
-                ];
-                let k = 620.0_f64;
-                let c = 2.0 * k.sqrt() * 0.76;
-                let acc = [
-                    (drag_target[0] - body.pos[0]) * k - body.vel[0] * c,
-                    (drag_target[1] - body.pos[1]) * k - body.vel[1] * c,
-                ];
-                body.vel[0] += acc[0] * dt;
-                body.vel[1] += acc[1] * dt;
-                body.pos[0] += body.vel[0] * dt;
-                body.pos[1] += body.vel[1] * dt;
-
-                let lifted_scale = if self.merge_target_id.is_some() {
-                    0.88
-                } else if self.dragging_via_touch {
-                    1.14
-                } else {
-                    1.18
-                };
-                let s_acc = (lifted_scale - body.scale) * 340.0 - body.scale_vel * 23.0;
-                body.scale_vel += s_acc * dt;
-                body.scale += body.scale_vel * dt;
-
-                let lin_acc = [
-                    (body.vel[0] - body.prev_vel[0]) / dt,
-                    (body.vel[1] - body.prev_vel[1]) / dt,
-                ];
-                body.prev_vel = body.vel;
-
-                let drag_target_rot_y = ((body.vel[0] * 0.00052 + lin_acc[0] * 0.000_024)
-                    * tilt_strength)
-                    .clamp(-0.66, 0.66);
-                let drag_target_rot_x = ((-body.vel[1] * 0.00052 - lin_acc[1] * 0.000_024)
-                    * tilt_strength)
-                    .clamp(-0.66, 0.66);
-                let drag_target_rot_z = (body.vel[0] * 0.00010 * tilt_strength).clamp(-0.14, 0.14);
-
-                let drag_ang_k = 175.0_f64;
-                let drag_ang_c = 2.0 * drag_ang_k.sqrt() * (wobble_damp_ratio * 1.1).max(0.32);
-                body.rot_x_vel +=
-                    ((drag_target_rot_x - body.rot_x) * drag_ang_k - body.rot_x_vel * drag_ang_c)
-                        * dt;
-                body.rot_x = (body.rot_x + body.rot_x_vel * dt).clamp(-0.74, 0.74);
-                body.rot_y_vel +=
-                    ((drag_target_rot_y - body.rot_y) * drag_ang_k - body.rot_y_vel * drag_ang_c)
-                        * dt;
-                body.rot_y = (body.rot_y + body.rot_y_vel * dt).clamp(-0.74, 0.74);
-                body.rot_z_vel +=
-                    ((drag_target_rot_z - body.rot_z) * 160.0 - body.rot_z_vel * 12.0) * dt;
-                body.rot_z = (body.rot_z + body.rot_z_vel * dt).clamp(-0.18, 0.18);
-
-                let drag_stretch =
-                    ((body.vel[1].abs() - body.vel[0].abs()) * 0.00014 * jelly_strength)
-                        .clamp(-0.14, 0.14);
-                let q_acc = (drag_stretch - body.squash) * 340.0 - body.squash_vel * 13.5;
-                body.squash_vel += q_acc * dt;
-                body.squash += body.squash_vel * dt;
-                body.hover_glow += (1.0 - body.hover_glow) * (dt * 14.0).min(1.0);
-                body.enter_alpha = 1.0;
-                continue;
-            }
-
-            // 1. Multi-harmonic organic Lissajous buoyancy
-            let t_phase = self.elapsed_time + body.phase_offset;
-            let float_x =
-                ((t_phase * 1.18).sin() * 0.68 + (t_phase * 0.63 + 1.4).sin() * 0.32) * ambient_amp;
-            let float_y = ((t_phase * 0.96 + 0.5).cos() * 0.70 + (t_phase * 1.52).sin() * 0.30)
-                * ambient_amp
-                * 1.18;
-            let breath_scale = 1.0 + (t_phase * 1.35).sin() * 0.015 * settings.ambient_float_amount;
-            let idle_rock_x = (t_phase * 0.92 + 0.4).sin() * 0.036 * settings.ambient_float_amount;
-            let idle_rock_y = (t_phase * 0.78 + 1.1).cos() * 0.036 * settings.ambient_float_amount;
-            let idle_roll_z = (t_phase * 0.85).sin() * 0.015 * settings.ambient_float_amount;
-
-            // 2. Hover magnetic lift / Merge-target swell / Touch press highlight
-            let mut hover_offset = [0.0, 0.0];
-            let mut target_scale = breath_scale * edit_zoom;
-            let mut target_rot_x = idle_rock_x - self.gyro_smooth[1] * 0.08 * gyro_strength;
-            let mut target_rot_y = idle_rock_y + self.gyro_smooth[0] * 0.10 * gyro_strength;
-            let mut target_hover_glow = 0.0;
-
-            let is_merge_target = self.merge_target_id.as_deref() == Some(item_id);
-            let is_pressed_this = self.pressed_app_id.as_deref() == Some(item_id);
-            if is_merge_target {
-                target_scale = 1.16 * edit_zoom;
-                target_hover_glow = 1.0;
-            } else if is_pressed_this && self.launch_state.is_none() && !self.is_opening && !folder_is_open {
-                target_scale = (if self.hover_enabled { 1.10 } else { 0.94 }) * edit_zoom;
-                target_hover_glow = 0.95;
-            } else if self.hover_enabled
-                && !folder_is_open
-                && self.context_menu.is_none()
-                && let Some(ptr) = self.pointer_location
-                && page_delta.abs() < 0.65
-                && self.launch_state.is_none()
-                && !self.is_opening
-            {
-                let dx = ptr.x - base_target[0];
-                let dy = ptr.y - base_target[1];
-                let dist = dx.hypot(dy);
-                let influence_r = metrics.bubble_radius * 2.45;
-                if dist < influence_r && dist > 0.001 {
-                    let w = (1.0 - dist / influence_r).powf(1.85) * hover_strength;
-                    hover_offset = [dx * 0.075 * w, dy * 0.075 * w];
-                    let is_direct = self.hovered_app_id.as_deref() == Some(item_id)
-                        || dist < metrics.bubble_radius * 1.14;
-                    if is_direct {
-                        target_scale = breath_scale * edit_zoom * (1.0 + 0.085 * hover_strength);
-                        target_hover_glow = 1.0;
-                        let inv_r = 1.0 / metrics.bubble_radius.max(1.0);
-                        let rel_x = (dx * inv_r).clamp(-1.0, 1.0);
-                        let rel_y = (dy * inv_r).clamp(-1.0, 1.0);
-                        let alive_x =
-                            (self.elapsed_time * 3.4 + body.phase_offset).sin() * 0.026 * hover_wobble;
-                        let alive_y =
-                            (self.elapsed_time * 2.9 + body.phase_offset).cos() * 0.026 * hover_wobble;
-                        target_rot_y += rel_x * 0.28 * hover_wobble + alive_y;
-                        target_rot_x += -rel_y * 0.28 * hover_wobble + alive_x;
-                    } else {
-                        target_hover_glow = w * 0.24;
-                        let inv_r = 1.0 / metrics.bubble_radius.max(1.0);
-                        target_rot_y += (dx * inv_r * 0.12 * w * hover_wobble).clamp(-0.18, 0.18);
-                        target_rot_x += (-dy * inv_r * 0.12 * w * hover_wobble).clamp(-0.18, 0.18);
-                    }
-                }
-            }
-
-            // 3. Buoyant neighbor water-repulsion ripple (suppressed on merge target so drop stays steady)
-            let mut neighbor_push = [0.0, 0.0];
-            if !is_merge_target
-                && !folder_is_open
-                && let Some((src_id, src_pos)) = &active_source
-                && src_id != item_id
-                && ripple_push_strength > 0.01
-                && page_delta.abs() < 0.7
-            {
-                let away = [base_target[0] - src_pos[0], base_target[1] - src_pos[1]];
-                let dist = away[0].hypot(away[1]);
-                let push_radius =
-                    metrics.col_pitch * if self.dragging_app_id.is_some() { 1.85 } else { 1.45 };
-                if dist > 1.0 && dist < push_radius {
-                    let falloff = (1.0 - dist / push_radius).powi(2);
-                    let mag = (if self.dragging_app_id.is_some() {
-                        22.0
-                    } else {
-                        10.0
-                    }) * falloff
-                        * ripple_push_strength;
-                    let dir = [away[0] / dist, away[1] / dist];
-                    neighbor_push = [dir[0] * mag, dir[1] * mag];
-                    target_rot_y += dir[0] * 0.22 * falloff * ripple_push_strength;
-                    target_rot_x -= dir[1] * 0.22 * falloff * ripple_push_strength;
-                }
-            }
-
-            // 4. Row-staggered cascade lag
-            let row_norm = geom.row as f64 / (num_rows.saturating_sub(1).max(1)) as f64;
-            let directional_row = if self.scroll_velocity >= 0.0 {
-                row_norm
-            } else {
-                1.0 - row_norm
-            };
-            let tight_weight = 0.94 + (body.inertia_weight - 0.72) * 0.22;
-            let cascade_factor = 0.80 + directional_row * 0.36 * cascade_strength;
-            let lag_y = -self.scroll_velocity
-                * page_pitch
-                * 0.024
-                * inertia_strength
-                * tight_weight
-                * cascade_factor;
-
-            let (target, desired_scale) = if self.is_opening {
-                let dist_from_center =
-                    (geom.position.x - center_pt[0]).hypot(geom.position.y - center_pt[1]);
-                let max_dist = (viewport.width * 0.45)
-                    .hypot(viewport.height * 0.45)
-                    .max(1.0);
-                // Center-out radial delay
-                let stagger_delay =
-                    (dist_from_center / max_dist) * 0.15 / settings.enter_speed.max(0.25);
-
-                if self.open_elapsed >= stagger_delay {
-                    body.enter_alpha = (body.enter_alpha + dt * 15.0 * settings.enter_speed).min(1.0);
-                    (
-                        [base_target[0] + float_x, base_target[1] + float_y],
-                        target_scale,
-                    )
-                } else {
-                    body.enter_alpha = 0.0;
-                    (body.pos, 2.85)
-                }
-            } else {
-                body.enter_alpha = 1.0;
-                (
-                    [
-                        base_target[0] + float_x + hover_offset[0] + neighbor_push[0],
-                        base_target[1] + float_y + lag_y + hover_offset[1] + neighbor_push[1],
-                    ],
-                    target_scale,
-                )
-            };
-
-            let k = if self.is_opening {
-                enter_k
-            } else {
-                follow_k * (1.04 - 0.08 * (body.inertia_weight - 0.72))
-            };
-            let d_ratio = if self.is_opening {
-                enter_damp
-            } else {
-                follow_damp
-            };
-            let c = 2.0 * k.max(10.0).sqrt() * d_ratio;
-
-            let acc = [
-                (target[0] - body.pos[0]) * k - body.vel[0] * c,
-                (target[1] - body.pos[1]) * k - body.vel[1] * c,
-            ];
-            body.vel[0] += acc[0] * dt;
-            body.vel[1] += acc[1] * dt;
-            body.pos[0] += body.vel[0] * dt;
-            body.pos[1] += body.vel[1] * dt;
-
-            // 5. 2-Axis 3D Pendulum Angular Springs
-            let lin_acc = [
-                (body.vel[0] - body.prev_vel[0]) / dt,
-                (body.vel[1] - body.prev_vel[1]) / dt,
-            ];
-            body.prev_vel = body.vel;
-
-            let open_atten = if self.is_opening { 0.20 } else { 1.0 };
-            let motion_tilt_x = ((body.vel[1] * 0.000_085 + lin_acc[1] * 0.000_001_8)
-                * tilt_strength
-                * open_atten)
-                .clamp(-0.45, 0.45);
-            let motion_tilt_y = ((body.vel[0] * 0.000_110 + lin_acc[0] * 0.000_002_2)
-                * tilt_strength
-                * open_atten)
-                .clamp(-0.45, 0.45);
-            let scroll_direct_x = (-self.scroll_velocity * 0.11 * tilt_strength).clamp(-0.34, 0.34);
-
-            let max_angle = (0.46 * tilt_strength.max(0.6)).clamp(0.32, 0.85);
-            let desired_rot_x =
-                (target_rot_x + motion_tilt_x + scroll_direct_x).clamp(-max_angle, max_angle);
-            let desired_rot_y = (target_rot_y + motion_tilt_y).clamp(-max_angle, max_angle);
-            let desired_rot_z =
-                (idle_roll_z + body.vel[0] * 0.00004 * tilt_strength * open_atten).clamp(-0.10, 0.10);
-
-            let pitch_acc = (desired_rot_x - body.rot_x) * ang_k - body.rot_x_vel * ang_c;
-            body.rot_x_vel += pitch_acc * dt;
-            body.rot_x = (body.rot_x + body.rot_x_vel * dt).clamp(-max_angle * 1.18, max_angle * 1.18);
-
-            let yaw_acc = (desired_rot_y - body.rot_y) * ang_k - body.rot_y_vel * ang_c;
-            body.rot_y_vel += yaw_acc * dt;
-            body.rot_y = (body.rot_y + body.rot_y_vel * dt).clamp(-max_angle * 1.18, max_angle * 1.18);
-
-            let roll_acc =
-                (desired_rot_z - body.rot_z) * 140.0 - body.rot_z_vel * (2.0 * 140.0_f64.sqrt() * 0.42);
-            body.rot_z_vel += roll_acc * dt;
-            body.rot_z = (body.rot_z + body.rot_z_vel * dt).clamp(-0.18, 0.18);
-
-            // 6. Elastic jelly squash & stretch spring
-            let vel_stretch = ((body.vel[1].abs() * 0.000_095 - body.vel[0].abs() * 0.000_075)
-                .clamp(-0.15, 0.18))
-                * jelly_strength;
-            let landing_squish = (-lin_acc[1].abs() * 0.000_004).clamp(-0.06, 0.0) * jelly_strength;
-            let target_squash = vel_stretch + landing_squish;
-
-            let qk = 330.0_f64;
-            let qc = 2.0 * qk.sqrt() * 0.36;
-            let q_acc = (target_squash - body.squash) * qk - body.squash_vel * qc;
-            body.squash_vel += q_acc * dt;
-            body.squash = (body.squash + body.squash_vel * dt).clamp(-0.22, 0.24);
-
-            // 7. Scale spring
-            let sk = if self.is_opening { enter_k } else { 280.0 };
-            let sc = 2.0 * sk.max(10.0).sqrt() * if self.is_opening { enter_damp } else { 0.62 };
-            let s_acc = (desired_scale - body.scale) * sk - body.scale_vel * sc;
-            body.scale_vel += s_acc * dt;
-            body.scale = (body.scale + body.scale_vel * dt).max(0.05);
-
-            body.hover_glow += (target_hover_glow - body.hover_glow) * (dt * 13.0).min(1.0);
-        }
-
-        // 5. Opened Folder 3-4-3 Member Bubble 3D Physics Integration
-        if let Some(open) = self.open_folder.clone()
-            && !self.is_dismissing
-        {
-            let fm = FolderViewMetrics::new(viewport, settings);
-            let open_p = open.progress.clamp(0.0, 1.0);
-            let origin_center = self
-                .bodies
-                .get(&open.folder_id)
-                .filter(|b| b.initialized)
-                .map_or(open.origin_center, |b| Point2::new(b.pos[0], b.pos[1]));
-
-            let member_ids: Vec<String> = self
-                .find_folder(&open.folder_id)
-                .map_or_default(|f| {
-                    f.apps
-                        .iter()
-                        .take(MAX_FOLDER_ITEMS)
-                        .map(|a| a.id.clone())
-                        .collect()
-                });
-
-            let folder_active_src: Option<(String, [f64; 2])> =
-                if let Some(drag_id) = &self.dragging_app_id
-                    && self.dragging_from_folder.as_deref() == Some(open.folder_id.as_str())
-                {
-                    self.bodies.get(drag_id).map(|b| (drag_id.clone(), b.pos))
-                } else if self.hover_enabled
-                    && !open.is_closing
-                    && let Some(hov_id) = &self.hovered_app_id
-                {
-                    self.bodies.get(hov_id).map(|b| (hov_id.clone(), b.pos))
-                } else {
-                    None
-                };
-
-            for (slot, app_id) in member_ids.iter().enumerate() {
-                let (_, _, full_pos) = fm.slot_position(slot);
-                let mini_off = FolderViewMetrics::mini_slot_screen_offset(slot);
-                let mini_pos = [
-                    origin_center.x + mini_off.x * open.origin_radius * 0.88,
-                    origin_center.y + mini_off.y * open.origin_radius * 0.88,
-                ];
-                let gyro_shift = [
-                    -self.gyro_smooth[0] * 7.5 * gyro_strength * open_p,
-                    -self.gyro_smooth[1] * 6.0 * gyro_strength * open_p,
-                ];
-                let base_target = [
-                    mini_pos[0] + (full_pos.x - mini_pos[0]) * open_p + gyro_shift[0],
-                    mini_pos[1] + (full_pos.y - mini_pos[1]) * open_p + gyro_shift[1],
-                ];
-
-                let Some(body) = self.bodies.get_mut(app_id) else {
-                    continue;
-                };
-                if !body.initialized {
-                    body.pos = base_target;
-                    body.vel = [0.0, 0.0];
-                    body.prev_vel = [0.0, 0.0];
-                    body.scale = 0.24 + 0.76 * open_p;
-                    body.scale_vel = 0.0;
-                    body.enter_alpha = 1.0;
-                    body.initialized = true;
-                }
-
-                if self.dragging_app_id.as_deref() == Some(app_id.as_str())
-                    && self.dragging_from_folder.as_deref() == Some(open.folder_id.as_str())
-                {
-                    let lift_y = if self.dragging_via_touch {
-                        TOUCH_LIFT_VISUAL_OFFSET_Y
-                    } else {
-                        0.0
-                    };
-                    let drag_target = [
-                        self.drag_current_pointer.x + self.drag_grab_offset.x,
-                        self.drag_current_pointer.y + self.drag_grab_offset.y + lift_y,
-                    ];
-                    let k = 620.0_f64;
-                    let c = 2.0 * k.sqrt() * 0.76;
-                    let acc = [
-                        (drag_target[0] - body.pos[0]) * k - body.vel[0] * c,
-                        (drag_target[1] - body.pos[1]) * k - body.vel[1] * c,
-                    ];
-                    body.vel[0] += acc[0] * dt;
-                    body.vel[1] += acc[1] * dt;
-                    body.pos[0] += body.vel[0] * dt;
-                    body.pos[1] += body.vel[1] * dt;
-
-                    let lifted_scale = if self.dragging_via_touch { 1.12 } else { 1.16 };
-                    let s_acc = (lifted_scale - body.scale) * 340.0 - body.scale_vel * 23.0;
-                    body.scale_vel += s_acc * dt;
-                    body.scale += body.scale_vel * dt;
-
-                    let lin_acc = [
-                        (body.vel[0] - body.prev_vel[0]) / dt,
-                        (body.vel[1] - body.prev_vel[1]) / dt,
-                    ];
-                    body.prev_vel = body.vel;
-
-                    let drag_target_rot_y = ((body.vel[0] * 0.00052 + lin_acc[0] * 0.000_024)
-                        * tilt_strength)
-                        .clamp(-0.66, 0.66);
-                    let drag_target_rot_x = ((-body.vel[1] * 0.00052 - lin_acc[1] * 0.000_024)
-                        * tilt_strength)
-                        .clamp(-0.66, 0.66);
-                    let drag_ang_k = 175.0_f64;
-                    let drag_ang_c = 2.0 * drag_ang_k.sqrt() * (wobble_damp_ratio * 1.1).max(0.32);
-                    body.rot_x_vel += ((drag_target_rot_x - body.rot_x) * drag_ang_k
-                        - body.rot_x_vel * drag_ang_c)
-                        * dt;
-                    body.rot_x = (body.rot_x + body.rot_x_vel * dt).clamp(-0.74, 0.74);
-                    body.rot_y_vel += ((drag_target_rot_y - body.rot_y) * drag_ang_k
-                        - body.rot_y_vel * drag_ang_c)
-                        * dt;
-                    body.rot_y = (body.rot_y + body.rot_y_vel * dt).clamp(-0.74, 0.74);
-                    body.hover_glow += (1.0 - body.hover_glow) * (dt * 14.0).min(1.0);
-                    continue;
-                }
-
-                let t_phase = self.elapsed_time + body.phase_offset;
-                let float_x = ((t_phase * 1.18).sin() * 0.68 + (t_phase * 0.63 + 1.4).sin() * 0.32)
-                    * ambient_amp
-                    * open_p;
-                let float_y = ((t_phase * 0.96 + 0.5).cos() * 0.70 + (t_phase * 1.52).sin() * 0.30)
-                    * ambient_amp
-                    * 1.15
-                    * open_p;
-                let breath_scale =
-                    1.0 + (t_phase * 1.35).sin() * 0.014 * settings.ambient_float_amount * open_p;
-
-                let mut hover_offset = [0.0, 0.0];
-                let mut target_scale = (0.24 + 0.76 * open_p) * breath_scale;
-                let mut target_rot_x =
-                    (t_phase * 0.92 + 0.4).sin() * 0.032 * settings.ambient_float_amount * open_p
-                        - self.gyro_smooth[1] * 0.08 * gyro_strength * open_p;
-                let mut target_rot_y =
-                    (t_phase * 0.78 + 1.1).cos() * 0.032 * settings.ambient_float_amount * open_p
-                        + self.gyro_smooth[0] * 0.10 * gyro_strength * open_p;
-                let mut target_hover_glow = 0.0;
-
-                if !open.is_closing && open_p > 0.55 && self.launch_state.is_none() {
-                    if self.pressed_app_id.as_deref() == Some(app_id.as_str()) {
-                        target_scale *= if self.hover_enabled { 1.09 } else { 0.94 };
-                        target_hover_glow = 0.95;
-                    } else if self.hover_enabled
-                        && self.context_menu.is_none()
-                        && let Some(ptr) = self.pointer_location
-                    {
-                        let dx = ptr.x - base_target[0];
-                        let dy = ptr.y - base_target[1];
-                        let dist = dx.hypot(dy);
-                        let influence_r = fm.bubble_radius * 2.25;
-                        if dist < influence_r && dist > 0.001 {
-                            let w = (1.0 - dist / influence_r).powf(1.85) * hover_strength;
-                            hover_offset = [dx * 0.065 * w, dy * 0.065 * w];
-                            if self.hovered_app_id.as_deref() == Some(app_id.as_str())
-                                || dist < fm.bubble_radius * 1.12
-                            {
-                                target_scale *= 1.0 + 0.08 * hover_strength;
-                                target_hover_glow = 1.0;
-                                let inv_r = 1.0 / fm.bubble_radius.max(1.0);
-                                target_rot_y += (dx * inv_r).clamp(-1.0, 1.0) * 0.28 * hover_wobble;
-                                target_rot_x += -(dy * inv_r).clamp(-1.0, 1.0) * 0.28 * hover_wobble;
-                            } else {
-                                target_hover_glow = w * 0.22;
-                            }
-                        }
-                    }
-                }
-
-                let mut neighbor_push = [0.0, 0.0];
-                if !open.is_closing
-                    && open_p > 0.55
-                    && let Some((src_id, src_pos)) = &folder_active_src
-                    && src_id != app_id
-                    && ripple_push_strength > 0.01
-                {
-                    let away = [base_target[0] - src_pos[0], base_target[1] - src_pos[1]];
-                    let dist = away[0].hypot(away[1]);
-                    let push_radius = fm.col_pitch * 1.55;
-                    if dist > 1.0 && dist < push_radius {
-                        let falloff = (1.0 - dist / push_radius).powi(2);
-                        let mag = 14.0 * falloff * ripple_push_strength;
-                        neighbor_push = [(away[0] / dist) * mag, (away[1] / dist) * mag];
-                    }
-                }
-
-                let target = [
-                    base_target[0] + float_x + hover_offset[0] + neighbor_push[0],
-                    base_target[1] + float_y + hover_offset[1] + neighbor_push[1],
-                ];
-                let k: f64 = if open.is_closing { 360.0 } else { 260.0 };
-                let c = 2.0 * k.sqrt() * 0.78;
-                let acc = [
-                    (target[0] - body.pos[0]) * k - body.vel[0] * c,
-                    (target[1] - body.pos[1]) * k - body.vel[1] * c,
-                ];
-                body.vel[0] += acc[0] * dt;
-                body.vel[1] += acc[1] * dt;
-                body.pos[0] += body.vel[0] * dt;
-                body.pos[1] += body.vel[1] * dt;
-                body.prev_vel = body.vel;
-
-                let pitch_acc = (target_rot_x - body.rot_x) * ang_k - body.rot_x_vel * ang_c;
-                body.rot_x_vel += pitch_acc * dt;
-                body.rot_x = (body.rot_x + body.rot_x_vel * dt).clamp(-0.65, 0.65);
-                let yaw_acc = (target_rot_y - body.rot_y) * ang_k - body.rot_y_vel * ang_c;
-                body.rot_y_vel += yaw_acc * dt;
-                body.rot_y = (body.rot_y + body.rot_y_vel * dt).clamp(-0.65, 0.65);
-                body.rot_z *= (1.0 - dt * 10.0).max(0.0);
-
-                let q_acc = -body.squash * 330.0 - body.squash_vel * (2.0 * 330.0_f64.sqrt() * 0.36);
-                body.squash_vel += q_acc * dt;
-                body.squash = (body.squash + body.squash_vel * dt).clamp(-0.22, 0.24);
-
-                let sk = 290.0_f64;
-                let sc = 2.0 * sk.sqrt() * 0.72;
-                let s_acc = (target_scale - body.scale) * sk - body.scale_vel * sc;
-                body.scale_vel += s_acc * dt;
-                body.scale = (body.scale + body.scale_vel * dt).max(0.05);
-                body.hover_glow += (target_hover_glow - body.hover_glow) * (dt * 13.0).min(1.0);
-            }
-        }
-    }
-
-    fn enter_post_spin_phase(
-        &mut self,
-        launch: &mut LaunchAnimationState,
-        speed: f64,
-        settings: &VitaSettings,
-    ) {
-        if settings.wind_up_before_fly_out > 0.01 {
-            launch.phase = LaunchAnimationPhase::WindUp {
-                elapsed: 0.0,
-                duration: 0.25 / speed,
-            };
-        } else {
-            launch.phase = LaunchAnimationPhase::FlyOut {
-                elapsed: 0.0,
-                duration: 0.40 / speed,
-            };
-            self.events.push(EngineEvent::FocusLaunchedApp);
-            if !launch.played_fly_out_sound {
-                launch.played_fly_out_sound = true;
-                self.events.push(EngineEvent::Sound(SoundCue::FlyOutWhoosh));
-            }
-        }
-    }
-
-    // ---- Build Complete Folder + Edit Mode Frame Snapshot (back-to-front sorted) ----
-
-    #[must_use]
-    pub fn build_frame_render_state(
-        &self,
-        viewport: Size2,
-        settings: &VitaSettings,
-    ) -> FrameRenderSnapshot {
-        if self.is_hidden || self.pending_dismiss_finish_frames > 0 {
-            return FrameRenderSnapshot {
-                home_app_bubbles: Vec::new(),
-                home_app_names: Vec::new(),
-                home_folder_bubbles: Vec::new(),
-                open_folder: None,
-                merge_preview: None,
-                edit_mode_alpha: 0.0,
-                back_button_alpha: 0.0,
-                back_btn_hovered: false,
-                theme_btn_hovered: false,
-                new_folder_btn_hovered: false,
-                hovered_ellipsis_id: None,
-                context_menu: None,
-            };
-        }
-
-        let metrics = VitaGridMetrics::new(viewport, settings);
-        let fm = FolderViewMetrics::new(viewport, settings);
-        let screen_center = Point2::new(viewport.width * 0.5, viewport.height * 0.5);
-
-        let mut home_app_bubbles = Vec::with_capacity(self.items.len());
-        let mut home_app_names = Vec::with_capacity(self.items.len());
-        let mut home_folder_bubbles = Vec::new();
-
-        let mut other_fade = 1.0_f32;
-        let mut other_slide_left_x = 0.0_f64;
-        let mut other_tilt_kick_y = 0.0_f32;
-        if let Some(launch) = &self.launch_state {
-            match launch.phase {
-                LaunchAnimationPhase::Spinning { elapsed, .. } => {
-                    let speed = settings.open_speed.max(0.20);
-                    let t = (elapsed / (0.26 / speed)).clamp(0.0, 1.0);
-                    let ease_in = t * t;
-                    other_fade = (1.0 - smoothstep(0.15, 1.0, t)) as f32;
-                    other_slide_left_x = -viewport.width * 0.62 * ease_in;
-                    other_tilt_kick_y = (-0.48 * ease_in) as f32;
-                }
-                _ => {
-                    other_fade = 0.0;
-                }
-            }
-        }
-
-        let open_p = self
-            .open_folder
-            .as_ref()
-            .map_or(0.0_f32, |o| o.progress.clamp(0.0, 1.0) as f32);
-        let home_folder_fade = (1.0 - open_p * 1.35).clamp(0.0, 1.0);
-        let home_label_folder_fade = (1.0 - open_p * 2.4).clamp(0.0, 1.0);
-
-        let mut launching_rendered = false;
-
-        for (idx, item) in self.items.iter().enumerate() {
-            let geom = metrics.geometry(idx);
-            let item_id = item.id();
-
-            let is_launching_this = self
-                .launch_state
-                .as_ref()
-                .is_some_and(|l| l.app_id == item_id);
-
-            if is_launching_this && let Some(launch) = &self.launch_state {
-                if let Some(state) = build_launching_bubble_state(
-                    item_id,
-                    idx,
-                    geom.page,
-                    launch,
-                    screen_center,
-                    &metrics,
-                    settings,
-                ) {
-                    home_app_bubbles.push(state);
-                    launching_rendered = true;
-                }
-                continue;
-            }
-
-            let page_delta = geom.page as f64 - self.scroll_offset;
-            if page_delta.abs() > 1.40 || other_fade <= 0.002 || home_folder_fade <= 0.002 {
-                continue;
-            }
-
-            // Hide the closed folder orb while it has expanded into the giant sphere
-            let is_this_open_folder = self
-                .open_folder
-                .as_ref()
-                .is_some_and(|o| o.folder_id == item_id);
-            let closed_orb_fade = if is_this_open_folder {
-                (1.0 - open_p * 3.5).clamp(0.0, 1.0)
-            } else {
-                home_folder_fade
-            };
-            if closed_orb_fade <= 0.002 {
-                continue;
-            }
-
-            let body = self.bodies.get(item_id);
-            let enter_a = body.map_or(1.0, |b| b.enter_alpha as f32);
-            if enter_a <= 0.005 {
-                continue;
-            }
-
-            let raw_pos = match body {
-                Some(b) if b.initialized => Point2::new(b.pos[0], b.pos[1]),
-                _ => Point2::new(
-                    geom.position.x,
-                    geom.position.y + page_delta * metrics.page_pitch(),
-                ),
-            };
-            let pos = Point2::new(raw_pos.x + other_slide_left_x, raw_pos.y);
-
-            let cull_margin = metrics.bubble_radius * 3.0;
-            if pos.y < -cull_margin
-                || pos.y > viewport.height + cull_margin
-                || pos.x < -cull_margin
-                || pos.x > viewport.width + cull_margin
-            {
-                continue;
-            }
-
-            let is_drag = self.dragging_app_id.as_deref() == Some(item_id);
-            let raw_scale = body.map_or(1.0_f32, |b| b.scale.max(0.01) as f32);
-            let q = body.map_or(0.0, |b| b.squash);
-            let sy = (1.0 + q).max(0.74).sqrt() as f32;
-            let sx = 1.0 / sy;
-
-            let alpha = if self.is_dismissing {
-                body.map_or(0.0, |b| b.dismiss_alpha as f32)
-            } else {
-                other_fade * enter_a * closed_orb_fade
-            };
-            if alpha <= 0.002 {
-                continue;
-            }
-
-            let label_launch_fade = if self.launch_state.is_some() {
-                (other_fade * 2.0 - 1.0).max(0.0)
-            } else {
-                1.0
-            };
-            let label_dismiss_fade = if self.is_dismissing {
-                body.map_or(0.0, |b| b.dismiss_label_alpha as f32)
-            } else {
-                1.0
-            };
-            let label_alpha = if settings.show_labels { 1.0 } else { 0.0 }
-                * if self.is_dismissing {
-                    label_dismiss_fade
-                } else {
-                    alpha * label_launch_fade * home_label_folder_fade
-                }
-                * if is_drag { 0.94 } else { 1.0 };
-
-            let shadow_mult = if self.is_dismissing {
-                body.map_or(0.0, |b| b.dismiss_shadow_alpha as f32)
-            } else if is_drag {
-                settings.drag_shadow_boost as f32
-            } else {
-                1.0 + body.map_or(0.0, |b| b.hover_glow as f32) * 0.28
-            };
-
-            let is_focused =
-                self.focused_index == Some(idx) && !self.is_dismissing && !self.is_folder_open();
-            let focus_glow = if is_focused { 0.72_f32 } else { 0.0 };
-
-            match item {
-                GridItem::App(app) => {
-                    home_app_names.push((app.id.clone(), app.name.clone()));
-                    home_app_bubbles.push(BubbleRenderState {
-                        app_id: app.id.clone(),
-                        global_index: idx,
-                        page: geom.page,
-                        screen_center: pos,
-                        radius: metrics.bubble_radius,
-                        scale: raw_scale,
-                        squash_x: sx,
-                        squash_y: sy,
-                        hover_glow: body.map_or(0.0, |b| b.hover_glow as f32).max(focus_glow),
-                        alpha,
-                        label_alpha,
-                        rot_x: body.map_or(0.0, |b| b.rot_x as f32),
-                        rot_y: body.map_or(0.0, |b| b.rot_y as f32) + other_tilt_kick_y,
-                        rot_z: body.map_or(0.0, |b| b.rot_z as f32),
-                        shadow_boost: shadow_mult,
-                        zoom_blur_amount: 0.0,
-                        is_dragging: is_drag,
-                        is_launching: false,
-                        is_focused,
-                    });
-                }
-                GridItem::Folder(folder) => {
-                    let is_merge = self.merge_target_id.as_deref() == Some(folder.id.as_str());
-                    home_folder_bubbles.push(FolderBubbleRenderState {
-                        folder_id: folder.id.clone(),
-                        name: folder.name.clone(),
-                        global_index: idx,
-                        page: geom.page,
-                        screen_center: pos,
-                        radius: metrics.bubble_radius,
-                        scale: raw_scale,
-                        squash_x: sx,
-                        squash_y: sy,
-                        hover_glow: body.map_or(0.0, |b| b.hover_glow as f32).max(focus_glow),
-                        alpha,
-                        label_alpha,
-                        rot_x: body.map_or(0.0, |b| b.rot_x as f32),
-                        rot_y: body.map_or(0.0, |b| b.rot_y as f32) + other_tilt_kick_y,
-                        rot_z: body.map_or(0.0, |b| b.rot_z as f32),
-                        shadow_boost: shadow_mult,
-                        is_dragging: is_drag,
-                        is_focused,
-                        merge_highlight: if is_merge { 1.0 } else { 0.0 },
-                        mini_app_ids: folder
-                            .apps
-                            .iter()
-                            .take(MAX_FOLDER_ITEMS)
-                            .map(|a| a.id.clone())
-                            .collect(),
-                    });
-                }
-            }
-        }
-
-        // Build Opened Folder Giant Crystal Sphere & 3-4-3 Member Bubbles
-        let mut open_folder_render = None;
-        if let Some(open) = &self.open_folder
-            && let Some(folder) = self.find_folder(&open.folder_id)
-        {
-            let p = open.progress.clamp(0.0, 1.0);
-            let sphere_fade = p as f32 * other_fade;
-            let origin = self
-                .bodies
-                .get(&open.folder_id)
-                .filter(|b| b.initialized)
-                .map_or(open.origin_center, |b| Point2::new(b.pos[0], b.pos[1]));
-            let sphere_center = Point2::new(
-                origin.x + (fm.sphere_center.x - origin.x) * p,
-                origin.y + (fm.sphere_center.y - origin.y) * p,
-            );
-            let sphere_radius = open.origin_radius + (fm.sphere_radius - open.origin_radius) * p;
-
-            let mut members = Vec::with_capacity(folder.apps.len());
-            let mut member_names = Vec::with_capacity(folder.apps.len());
-
-            for (slot, app) in folder.apps.iter().take(MAX_FOLDER_ITEMS).enumerate() {
-                let is_launching_this = self
-                    .launch_state
-                    .as_ref()
-                    .is_some_and(|l| l.app_id == app.id);
-
-                if is_launching_this && let Some(launch) = &self.launch_state {
-                    let mut folder_metrics = metrics;
-                    folder_metrics.bubble_radius = fm.bubble_radius;
-                    folder_metrics.bubble_diameter = fm.bubble_diameter;
-                    if let Some(state) = build_launching_bubble_state(
-                        &app.id,
-                        slot,
-                        0,
-                        launch,
-                        screen_center,
-                        &folder_metrics,
-                        settings,
-                    ) {
-                        members.push(state);
-                        launching_rendered = true;
-                    }
-                    continue;
-                }
-
-                if sphere_fade <= 0.005 {
-                    continue;
-                }
-
-                let body = self.bodies.get(&app.id);
-                let pos = match body {
-                    Some(b) if b.initialized => Point2::new(b.pos[0], b.pos[1]),
-                    _ => fm.slot_position(slot).2,
-                };
-                let is_drag = self.dragging_app_id.as_deref() == Some(app.id.as_str());
-                let raw_scale = body.map_or(1.0_f32, |b| b.scale.max(0.01) as f32);
-                let q = body.map_or(0.0, |b| b.squash);
-                let sy = (1.0 + q).max(0.74).sqrt() as f32;
-                let sx = 1.0 / sy;
-                let member_alpha = (p as f32 * 1.4).clamp(0.0, 1.0) * other_fade;
-                let label_a = if settings.show_labels {
-                    ((p as f32 - 0.35) / 0.65).clamp(0.0, 1.0) * other_fade
-                } else {
-                    0.0
-                };
-                let is_focused = open.focused_member_idx == Some(slot) && !open.is_closing;
-                let focus_glow = if is_focused { 0.72_f32 } else { 0.0 };
-                let shadow_boost = if is_drag {
-                    settings.drag_shadow_boost as f32
-                } else {
-                    1.0 + body.map_or(0.0, |b| b.hover_glow as f32) * 0.25
-                };
-
-                member_names.push((app.id.clone(), app.name.clone()));
-                members.push(BubbleRenderState {
-                    app_id: app.id.clone(),
-                    global_index: slot,
-                    page: 0,
-                    screen_center: pos,
-                    radius: fm.bubble_radius,
-                    scale: raw_scale,
-                    squash_x: sx,
-                    squash_y: sy,
-                    hover_glow: body.map_or(0.0, |b| b.hover_glow as f32).max(focus_glow),
-                    alpha: member_alpha,
-                    label_alpha: label_a,
-                    rot_x: body.map_or(0.0, |b| b.rot_x as f32),
-                    rot_y: body.map_or(0.0, |b| b.rot_y as f32) + other_tilt_kick_y,
-                    rot_z: body.map_or(0.0, |b| b.rot_z as f32),
-                    shadow_boost,
-                    zoom_blur_amount: 0.0,
-                    is_dragging: is_drag,
-                    is_launching: false,
-                    is_focused,
-                });
-            }
-
-            members.sort_by_key(|s| {
-                let tier = if s.is_launching {
-                    2_u8
-                } else {
-                    u8::from(s.is_dragging)
-                };
-                (tier, s.global_index)
-            });
-
-            let title_display = if open.is_editing_title {
-                open.title_draft.clone()
-            } else {
-                folder.name.clone()
-            };
-
-            open_folder_render = Some(OpenFolderRenderState {
-                folder_id: open.folder_id.clone(),
-                title_display,
-                sphere_center,
-                sphere_radius,
-                progress: sphere_fade,
-                title_pill: fm.title_pill,
-                title_font_size: fm.title_font_size,
-                title_hovered: open.title_hovered,
-                is_editing_title: open.is_editing_title,
-                caret_char_idx: open.caret_char_idx,
-                caret_visible: open.caret_visible(),
-                members,
-                member_names,
-            });
-        }
-
-        // Fallback if launching app wasn't matched (e.g. launched via context menu just as folder closed)
-        if !launching_rendered
-            && let Some(launch) = &self.launch_state
-            && let Some(state) = build_launching_bubble_state(
-                &launch.app_id,
-                launch.app_index,
-                0,
-                launch,
-                screen_center,
-                &metrics,
-                settings,
-            )
-        {
-            home_app_bubbles.push(state);
-        }
-
-        home_app_bubbles.sort_by_key(|s| {
-            let tier = if s.is_launching {
-                2_u8
-            } else {
-                u8::from(s.is_dragging)
-            };
-            (tier, s.global_index)
-        });
-        home_folder_bubbles.sort_by_key(|s| (u8::from(s.is_dragging), s.global_index));
-
-        let merge_preview = if self.merge_preview_progress > 0.01 {
-            Some((
-                self.merge_preview_center,
-                metrics.bubble_radius * (1.28 + 0.14 * self.merge_preview_progress),
-                self.merge_preview_progress as f32,
-            ))
-        } else {
-            None
-        };
-
-        let back_button_alpha = if self.is_dismissing || self.launch_state.is_some() {
-            0.0
-        } else {
-            self.edit_mode_alpha.max(open_p) * self.ui_chrome_alpha
-        };
-
-        FrameRenderSnapshot {
-            home_app_bubbles,
-            home_app_names,
-            home_folder_bubbles,
-            open_folder: open_folder_render,
-            merge_preview,
-            edit_mode_alpha: self.edit_mode_alpha * self.ui_chrome_alpha * other_fade,
-            back_button_alpha,
-            back_btn_hovered: self.back_btn_hovered,
-            theme_btn_hovered: self.theme_btn_hovered,
-            new_folder_btn_hovered: self.new_folder_btn_hovered,
-            hovered_ellipsis_id: self.hovered_ellipsis_id.clone(),
-            context_menu: self.context_menu.clone(),
-        }
-    }
-
-    /// Legacy flat render-state helper retained for existing unit tests & headless frame-invariance checks.
-    #[must_use]
-    pub fn build_render_states(
-        &self,
-        viewport: Size2,
-        settings: &VitaSettings,
-    ) -> Vec<BubbleRenderState> {
-        self.build_frame_render_state(viewport, settings)
-            .home_app_bubbles
     }
 }
 
@@ -4494,6 +2957,11 @@ mod tests {
         assert!(engine.begin_touch_drag_lift("app.0", center, vp, &settings));
         assert!(engine.is_busy_for_rescan());
 
+        let frame = engine.build_frame_render_state(vp, &settings);
+        let lifted = frame.home_app_bubbles.last().expect("lifted bubble");
+        assert!(lifted.is_dragging);
+        assert_eq!((lifted.app_id, lifted.name), ("app.0", "App 0"));
+
         engine.queue_or_apply_apps(sample_apps(15));
         assert_eq!(engine.items.len(), 10);
 
@@ -4519,7 +2987,9 @@ mod tests {
 
         engine.handle_release(b1, false, vp, &settings);
         assert_eq!(engine.items.len(), 11);
-        let folder = engine.items[0].as_folder().expect("folder created at slot 0");
+        let folder = engine.items[0]
+            .as_folder()
+            .expect("folder created at slot 0");
         assert_eq!(folder.apps.len(), 2);
         assert_eq!(folder.apps[0].id, "app.1");
         assert_eq!(folder.apps[1].id, "app.0");
@@ -4531,7 +3001,11 @@ mod tests {
             assert!(res.is_some());
         }
         assert_eq!(engine.find_folder(&fid).expect("folder").apps.len(), 10);
-        assert!(engine.merge_app_into_target("app.10", &fid, vp, &settings).is_none());
+        assert!(
+            engine
+                .merge_app_into_target("app.10", &fid, vp, &settings)
+                .is_none()
+        );
     }
 
     #[test]

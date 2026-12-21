@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use wgpu::{
     CommandEncoderDescriptor, Device, Extent3d, Origin3d, Queue, TexelCopyBufferLayout,
@@ -18,10 +19,12 @@ pub struct IconTextureArray {
     view: TextureView,
     capacity: u32,
     lru_clock: u64,
-    slot_by_app: HashMap<String, u32>,
-    slot_owner: Vec<Option<String>>,
-    slot_last_used: Vec<u64>,
-    next_fresh_slot: u32,
+    slots: HashMap<Arc<str>, IconSlot>,
+}
+
+struct IconSlot {
+    layer: u32,
+    last_used: u64,
 }
 
 impl IconTextureArray {
@@ -57,26 +60,7 @@ impl IconTextureArray {
         });
 
         // Pre-populate Layer 0 with a soft pearlescent orb placeholder so uncached apps never flicker
-        let placeholder = build_placeholder_orb_rgba8();
-        queue.write_texture(
-            TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: Origin3d { x: 0, y: 0, z: 0 },
-                aspect: TextureAspect::All,
-            },
-            &placeholder,
-            TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(ICON_SIZE * 4),
-                rows_per_image: Some(ICON_SIZE),
-            },
-            Extent3d {
-                width: ICON_SIZE,
-                height: ICON_SIZE,
-                depth_or_array_layers: 1,
-            },
-        );
+        write_layer(queue, &texture, 0, &build_placeholder_orb_rgba8());
         let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
             label: Some("Placeholder Mipmap Encoder"),
         });
@@ -88,10 +72,7 @@ impl IconTextureArray {
             view,
             capacity,
             lru_clock: 1,
-            slot_by_app: HashMap::new(),
-            slot_owner: vec![None; capacity as usize],
-            slot_last_used: vec![0; capacity as usize],
-            next_fresh_slot: 1, // Layer 0 reserved for placeholder
+            slots: HashMap::new(),
         }
     }
 
@@ -107,60 +88,49 @@ impl IconTextureArray {
 
     #[must_use]
     pub fn has_icon(&self, app_id: &str) -> bool {
-        self.slot_by_app.contains_key(app_id)
+        self.slots.contains_key(app_id)
     }
 
     /// Looks up an app's texture array layer (updating its LRU timestamp), or returns Layer 0 placeholder.
     pub fn layer_for_app(&mut self, app_id: &str) -> u32 {
-        if let Some(&slot) = self.slot_by_app.get(app_id) {
-            self.lru_clock += 1;
-            self.slot_last_used[slot as usize] = self.lru_clock;
-            slot
-        } else {
-            0
-        }
+        let Some(slot) = self.slots.get_mut(app_id) else {
+            return 0;
+        };
+        self.lru_clock += 1;
+        slot.last_used = self.lru_clock;
+        slot.layer
     }
 
     pub fn clear_all_icons(&mut self) {
-        self.slot_by_app.clear();
-        self.slot_owner.fill(None);
-        self.slot_last_used.fill(0);
-        self.next_fresh_slot = 1;
+        self.slots.clear();
+        self.lru_clock = 0;
     }
 
     fn allocate_slot(&mut self, app_id: &str) -> u32 {
-        if let Some(&existing) = self.slot_by_app.get(app_id) {
-            self.lru_clock += 1;
-            self.slot_last_used[existing as usize] = self.lru_clock;
+        let existing = self.layer_for_app(app_id);
+        if existing != 0 {
             return existing;
         }
 
-        let slot = if self.next_fresh_slot < self.capacity {
-            let s = self.next_fresh_slot;
-            self.next_fresh_slot += 1;
-            s
-        } else {
-            // Evict least-recently-used slot (excluding Layer 0 placeholder)
-            let mut lru_slot = 1_u32;
-            let mut lru_time = u64::MAX;
-            for s in 1..self.capacity {
-                let t = self.slot_last_used[s as usize];
-                if t < lru_time {
-                    lru_time = t;
-                    lru_slot = s;
-                }
-            }
-            if let Some(evicted) = self.slot_owner[lru_slot as usize].take() {
-                self.slot_by_app.remove(&evicted);
-            }
-            lru_slot
-        };
+        // Layers are dense from 1. Once full, a new icon reuses the oldest layer.
+        let mut layer = self.slots.len() as u32 + 1;
+        if layer == self.capacity
+            && let Some((id, oldest)) = self.slots.iter().min_by_key(|(_, slot)| slot.last_used)
+        {
+            layer = oldest.layer;
+            let evicted = Arc::clone(id);
+            self.slots.remove(&evicted);
+        }
 
         self.lru_clock += 1;
-        self.slot_by_app.insert(app_id.to_owned(), slot);
-        self.slot_owner[slot as usize] = Some(app_id.to_owned());
-        self.slot_last_used[slot as usize] = self.lru_clock;
-        slot
+        self.slots.insert(
+            Arc::from(app_id),
+            IconSlot {
+                layer,
+                last_used: self.lru_clock,
+            },
+        );
+        layer
     }
 
     /// Uploads a batch of decoded `256x256` RGBA8 icons into array layers and generates full
@@ -182,29 +152,7 @@ impl IconTextureArray {
                 continue;
             }
             let layer = self.allocate_slot(&icon.app_id);
-            queue.write_texture(
-                TexelCopyTextureInfo {
-                    texture: &self.texture,
-                    mip_level: 0,
-                    origin: Origin3d {
-                        x: 0,
-                        y: 0,
-                        z: layer,
-                    },
-                    aspect: TextureAspect::All,
-                },
-                &icon.rgba8,
-                TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(ICON_SIZE * 4),
-                    rows_per_image: Some(ICON_SIZE),
-                },
-                Extent3d {
-                    width: ICON_SIZE,
-                    height: ICON_SIZE,
-                    depth_or_array_layers: 1,
-                },
-            );
+            write_layer(queue, &self.texture, layer, &icon.rgba8);
             if !uploaded_layers.contains(&layer) {
                 uploaded_layers.push(layer);
             }
@@ -226,6 +174,32 @@ impl IconTextureArray {
     }
 }
 
+fn write_layer(queue: &Queue, texture: &Texture, layer: u32, rgba: &[u8]) {
+    queue.write_texture(
+        TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: Origin3d {
+                x: 0,
+                y: 0,
+                z: layer,
+            },
+            aspect: TextureAspect::All,
+        },
+        rgba,
+        TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(ICON_SIZE * 4),
+            rows_per_image: Some(ICON_SIZE),
+        },
+        Extent3d {
+            width: ICON_SIZE,
+            height: ICON_SIZE,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
 fn build_placeholder_orb_rgba8() -> Vec<u8> {
     let size = ICON_SIZE as usize;
     let mut out = vec![255_u8; ICON_BYTE_LEN];
@@ -234,13 +208,33 @@ fn build_placeholder_orb_rgba8() -> Vec<u8> {
         let r = (0.92 + (0.78 - 0.92) * t) * 255.0;
         let g = (0.95 + (0.84 - 0.95) * t) * 255.0;
         let b = (0.99 + (0.92 - 0.99) * t) * 255.0;
-        for x in 0..size {
-            let off = (y * size + x) * 4;
-            out[off] = r as u8;
-            out[off + 1] = g as u8;
-            out[off + 2] = b as u8;
-            out[off + 3] = 255;
+        let row = &mut out[y * size * 4..(y + 1) * size * 4];
+        for pixel in row.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[r as u8, g as u8, b as u8, 255]);
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::renderer::context::GpuContext;
+
+    #[test]
+    fn icon_eviction_preserves_recent_layers_and_reserves_zero() {
+        let gpu = GpuContext::new_headless(None).expect("headless GPU");
+        let mipmaps = MipmapGenerator::new(&gpu.device, None);
+        let mut icons = IconTextureArray::new(&gpu.device, &gpu.queue, &mipmaps, 3);
+        assert_eq!(icons.allocate_slot("a"), 1);
+        assert_eq!(icons.allocate_slot("b"), 2);
+        assert_eq!(icons.layer_for_app("a"), 1);
+        assert_eq!(icons.allocate_slot("c"), 2);
+        assert!(!icons.has_icon("b"));
+        assert_eq!(icons.layer_for_app("b"), 0);
+        assert_eq!(icons.allocate_slot("a"), 1);
+        icons.clear_all_icons();
+        assert_eq!(icons.layer_for_app("c"), 0);
+        assert_eq!(icons.allocate_slot("d"), 1);
+    }
 }

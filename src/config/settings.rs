@@ -668,44 +668,27 @@ impl VitaSettings {
     }
 
     pub fn reset_developer_parameters(&mut self) {
-        let saved_lang = self.language;
-        let saved_dev = self.developer_mode_enabled;
-        let saved_show_tray = self.show_menu_bar_icon;
-        let saved_color_tray = self.colorful_menu_bar_icon;
-        let saved_show_dock = self.show_dock_icon;
-        let saved_theme = self.wave_theme_id.clone();
-        let saved_grid = self.grid_pattern;
-        let saved_grid_rows = self.custom_grid_rows;
-        let saved_grid_cols = self.custom_grid_columns;
-        let saved_labels = self.show_labels;
-        let saved_backdrop = self.auto_backdrop_fill;
-        let saved_per_page = self.per_page_hue_shift;
-        let saved_master = self.audio_master_enabled;
-        let saved_bgm = self.bgm_enabled;
-        let saved_bgm_vol = self.bgm_volume;
-        let saved_sfx = self.sound_effects_enabled;
-        let saved_sfx_vol = self.sound_effects_volume;
-        let saved_audio_src = self.audio_source;
-
-        *self = Self::default();
-        self.language = saved_lang;
-        self.developer_mode_enabled = saved_dev;
-        self.show_menu_bar_icon = saved_show_tray;
-        self.colorful_menu_bar_icon = saved_color_tray;
-        self.show_dock_icon = saved_show_dock;
-        self.wave_theme_id = saved_theme;
-        self.grid_pattern = saved_grid;
-        self.custom_grid_rows = saved_grid_rows;
-        self.custom_grid_columns = saved_grid_cols;
-        self.show_labels = saved_labels;
-        self.auto_backdrop_fill = saved_backdrop;
-        self.per_page_hue_shift = saved_per_page;
-        self.audio_master_enabled = saved_master;
-        self.bgm_enabled = saved_bgm;
-        self.bgm_volume = saved_bgm_vol;
-        self.sound_effects_enabled = saved_sfx;
-        self.sound_effects_volume = saved_sfx_vol;
-        self.audio_source = saved_audio_src;
+        *self = Self {
+            language: self.language,
+            developer_mode_enabled: self.developer_mode_enabled,
+            show_menu_bar_icon: self.show_menu_bar_icon,
+            colorful_menu_bar_icon: self.colorful_menu_bar_icon,
+            show_dock_icon: self.show_dock_icon,
+            wave_theme_id: std::mem::take(&mut self.wave_theme_id),
+            grid_pattern: self.grid_pattern,
+            custom_grid_rows: self.custom_grid_rows,
+            custom_grid_columns: self.custom_grid_columns,
+            show_labels: self.show_labels,
+            auto_backdrop_fill: self.auto_backdrop_fill,
+            per_page_hue_shift: self.per_page_hue_shift,
+            audio_master_enabled: self.audio_master_enabled,
+            bgm_enabled: self.bgm_enabled,
+            bgm_volume: self.bgm_volume,
+            sound_effects_enabled: self.sound_effects_enabled,
+            sound_effects_volume: self.sound_effects_volume,
+            audio_source: self.audio_source,
+            ..Self::default()
+        };
     }
 }
 
@@ -716,7 +699,10 @@ mod tests {
     #[test]
     fn default_matches_classic_preset() {
         let s = VitaSettings::default();
-        assert_eq!(s.active_motion_feel_preset(), Some(MotionFeelPreset::Classic));
+        assert_eq!(
+            s.active_motion_feel_preset(),
+            Some(MotionFeelPreset::Classic)
+        );
     }
 
     #[test]

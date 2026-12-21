@@ -95,7 +95,11 @@ pub fn solve_c1_settle_target(
 
 /// Computes all 15 concentric radial zoom-blur echo shells for the fly-out burst pass.
 #[must_use]
-pub fn compute_echo_shells(base_scale: f32, base_alpha: f32, zoom_blur: f32) -> [EchoShellSpec; ECHO_SHELL_COUNT] {
+pub fn compute_echo_shells(
+    base_scale: f32,
+    base_alpha: f32,
+    zoom_blur: f32,
+) -> [EchoShellSpec; ECHO_SHELL_COUNT] {
     let spread = 0.21 * zoom_blur;
     let mut weights = [0.0_f32; ECHO_SHELL_COUNT];
     let mut total_weight = 0.0_f32;
@@ -129,19 +133,35 @@ pub fn compute_echo_shells(base_scale: f32, base_alpha: f32, zoom_blur: f32) -> 
 
 /// Evaluates the launching orb's 3D transform and optical state for the active launch phase.
 #[must_use]
-pub fn build_launching_bubble_state(
-    app_id: &str,
+pub fn build_launching_bubble_state<'a>(
+    app_id: &'a str,
     global_index: usize,
     page: usize,
     launch: &LaunchAnimationState,
     screen_center: Point2,
     metrics: &VitaGridMetrics,
     settings: &VitaSettings,
-) -> Option<BubbleRenderState> {
+) -> Option<BubbleRenderState<'a>> {
     let pop_scale = settings.pop_height_and_scale;
     let spins = f64::from(settings.open_spins.max(1));
     let wind_up = settings.wind_up_before_fly_out;
     let wind_up_min_scale = (pop_scale * (1.0 - 0.68 * wind_up).max(0.26)).max(0.36);
+
+    let center_scale = 1.0 + (pop_scale - 1.0) * 0.72;
+    let base = BubbleRenderState {
+        app_id,
+        name: "",
+        global_index,
+        page,
+        screen_center,
+        radius: metrics.bubble_radius,
+        scale: center_scale as f32,
+        squash_x: 1.0,
+        squash_y: 1.0,
+        alpha: 1.0,
+        is_launching: true,
+        ..BubbleRenderState::default()
+    };
 
     match launch.phase {
         LaunchAnimationPhase::Idle
@@ -151,16 +171,15 @@ pub fn build_launching_bubble_state(
         LaunchAnimationPhase::Spinning { elapsed, duration } => {
             let p = (elapsed / duration.max(0.001)).clamp(0.0, 1.0);
             let pos_ease = 1.0 - (1.0 - p).powf(2.8);
-            let arc_lift = -metrics.viewport_size.height
-                * 0.11
-                * (pop_scale - 1.0).max(0.25)
-                * (PI * p).sin();
+            let arc_lift =
+                -metrics.viewport_size.height * 0.11 * (pop_scale - 1.0).max(0.25) * (PI * p).sin();
             let cx = launch.start_center.x + (screen_center.x - launch.start_center.x) * pos_ease;
             let cy = launch.start_center.y
                 + (screen_center.y - launch.start_center.y) * pos_ease
                 + arc_lift;
 
-            let pop_impulse = (PI * (p * 2.4).min(1.0)).sin() * 0.07 * settings.jelly_squash_strength;
+            let pop_impulse =
+                (PI * (p * 2.4).min(1.0)).sin() * 0.07 * settings.jelly_squash_strength;
             let sy = (1.0 + pop_impulse).sqrt() as f32;
             let sx = 1.0 / sy;
 
@@ -180,55 +199,32 @@ pub fn build_launching_bubble_state(
             let rot_z = 0.12 * (PI * p).sin();
 
             Some(BubbleRenderState {
-                app_id: app_id.to_owned(),
-                global_index,
-                page,
                 screen_center: Point2::new(cx, cy),
-                radius: metrics.bubble_radius,
                 scale: scale as f32,
                 squash_x: sx,
                 squash_y: sy,
                 hover_glow: (0.45 * (1.0 - p)) as f32,
-                alpha: 1.0,
-                label_alpha: 0.0,
                 rot_x: rot_x as f32,
                 rot_y: rot_y as f32,
                 rot_z: rot_z as f32,
                 shadow_boost: (1.0 + 0.85 * scale_ease) as f32,
-                zoom_blur_amount: 0.0,
-                is_dragging: false,
-                is_launching: true,
-                is_focused: false,
+                ..base
             })
         }
 
         LaunchAnimationPhase::WaitingSpin { elapsed, angle, .. } => {
-            let base_center_scale = 1.0 + (pop_scale - 1.0) * 0.72;
             let pulse = (elapsed * 4.2).sin();
-            let scale = base_center_scale + pulse * 0.038;
+            let scale = center_scale + pulse * 0.038;
             let hover_glow = (0.24 + 0.16 * (0.5 + 0.5 * pulse)) as f32;
             let rot_x = -0.075 * (elapsed * 3.1).sin();
 
             Some(BubbleRenderState {
-                app_id: app_id.to_owned(),
-                global_index,
-                page,
-                screen_center,
-                radius: metrics.bubble_radius,
                 scale: scale as f32,
-                squash_x: 1.0,
-                squash_y: 1.0,
                 hover_glow,
-                alpha: 1.0,
-                label_alpha: 0.0,
                 rot_x: rot_x as f32,
                 rot_y: angle as f32,
-                rot_z: 0.0,
                 shadow_boost: (1.55 + 0.12 * pulse) as f32,
-                zoom_blur_amount: 0.0,
-                is_dragging: false,
-                is_launching: true,
-                is_focused: false,
+                ..base
             })
         }
 
@@ -241,61 +237,31 @@ pub fn build_launching_bubble_state(
             let p = (elapsed / duration.max(0.001)).clamp(0.0, 1.0);
             let ease = 1.0 - (1.0 - p) * (1.0 - p);
             let rot_y = start_angle + (target_angle - start_angle) * ease;
-            let base_center_scale = 1.0 + (pop_scale - 1.0) * 0.72;
             let hover_glow = (0.28 * (1.0 - p)) as f32;
 
             Some(BubbleRenderState {
-                app_id: app_id.to_owned(),
-                global_index,
-                page,
-                screen_center,
-                radius: metrics.bubble_radius,
-                scale: base_center_scale as f32,
-                squash_x: 1.0,
-                squash_y: 1.0,
                 hover_glow,
-                alpha: 1.0,
-                label_alpha: 0.0,
-                rot_x: 0.0,
                 rot_y: rot_y as f32,
-                rot_z: 0.0,
                 shadow_boost: 1.55,
-                zoom_blur_amount: 0.0,
-                is_dragging: false,
-                is_launching: true,
-                is_focused: false,
+                ..base
             })
         }
 
         LaunchAnimationPhase::WindUp { elapsed, duration } => {
             let p = (elapsed / duration.max(0.001)).clamp(0.0, 1.0);
             let ease = smoothstep(0.0, 1.0, p);
-            let start_wind_scale = 1.0 + (pop_scale - 1.0) * 0.72;
-            let scale = start_wind_scale + (wind_up_min_scale - start_wind_scale) * ease;
+            let scale = center_scale + (wind_up_min_scale - center_scale) * ease;
             let sq = -0.06 * (PI * p).sin() * settings.jelly_squash_strength;
             let sy = (1.0 + sq).max(0.8).sqrt() as f32;
             let sx = 1.0 / sy;
 
             Some(BubbleRenderState {
-                app_id: app_id.to_owned(),
-                global_index,
-                page,
-                screen_center,
-                radius: metrics.bubble_radius,
                 scale: scale as f32,
                 squash_x: sx,
                 squash_y: sy,
                 hover_glow: (0.35 * ease) as f32,
-                alpha: 1.0,
-                label_alpha: 0.0,
-                rot_x: 0.0,
-                rot_y: 0.0,
-                rot_z: 0.0,
                 shadow_boost: (1.4 - 0.7 * ease) as f32,
-                zoom_blur_amount: 0.0,
-                is_dragging: false,
-                is_launching: true,
-                is_focused: false,
+                ..base
             })
         }
 
@@ -321,25 +287,12 @@ pub fn build_launching_bubble_state(
                 (PI * (p * 1.12).min(1.0)).sin() * p.powf(0.58) * settings.motion_blur_intensity;
 
             Some(BubbleRenderState {
-                app_id: app_id.to_owned(),
-                global_index,
-                page,
-                screen_center,
-                radius: metrics.bubble_radius,
                 scale: scale as f32,
-                squash_x: 1.0,
-                squash_y: 1.0,
                 hover_glow: (0.30 * (1.0 - p)) as f32,
                 alpha: alpha as f32,
-                label_alpha: 0.0,
-                rot_x: 0.0,
-                rot_y: 0.0,
-                rot_z: 0.0,
                 shadow_boost: (1.0 - p * 2.8).max(0.0) as f32,
                 zoom_blur_amount: blur_intensity as f32,
-                is_dragging: false,
-                is_launching: true,
-                is_focused: false,
+                ..base
             })
         }
     }

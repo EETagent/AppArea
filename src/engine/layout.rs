@@ -154,8 +154,7 @@ impl VitaGridMetrics {
             w * 0.40
         };
 
-        let mut base_diam =
-            (h * 0.109).min(w * 0.089) * pattern_scale * settings.bubble_size_scale;
+        let mut base_diam = (h * 0.109).min(w * 0.089) * pattern_scale * settings.bubble_size_scale;
         if pattern == GridPattern::Custom {
             let safe_v = if num_rows > 1 {
                 row_pitch * 0.66
@@ -426,8 +425,9 @@ impl FolderViewMetrics {
         let title_pill = Rect2::from_center(Point2::new(sphere_center.x, pill_cy), pill_w, pill_h);
         let title_font_size = (pill_h * 0.54).clamp(16.0, 27.0);
 
-        let bubble_diameter = (sphere_radius * 0.280 * settings.bubble_size_scale.clamp(0.85, 1.15))
-            .clamp(42.0, 142.0);
+        let bubble_diameter =
+            (sphere_radius * 0.280 * settings.bubble_size_scale.clamp(0.85, 1.15))
+                .clamp(42.0, 142.0);
         let bubble_radius = bubble_diameter * 0.5;
         let col_pitch = sphere_radius * 0.445;
         let row_pitch = sphere_radius * 0.398;
@@ -469,7 +469,10 @@ impl FolderViewMetrics {
         (
             row,
             col,
-            Point2::new(self.sphere_center.x + x_offset, self.grid_center_y + y_offset),
+            Point2::new(
+                self.sphere_center.x + x_offset,
+                self.grid_center_y + y_offset,
+            ),
         )
     }
 

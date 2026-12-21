@@ -479,22 +479,21 @@ impl PlatformBackend for MacOsBackend {
         autoreleasepool(|_| {
             if let Some(pid) = handle.pid
                 && let Ok(pid_i32) = i32::try_from(pid)
-                && let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid_i32)
+                && let Some(app) =
+                    NSRunningApplication::runningApplicationWithProcessIdentifier(pid_i32)
                 && !app.isTerminated()
             {
                 #[allow(deprecated)]
-                let _ = app.activateWithOptions(
-                    NSApplicationActivationOptions::ActivateIgnoringOtherApps,
-                );
+                let _ = app
+                    .activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
                 return;
             }
             let ns_id = NSString::from_str(&handle.app_id);
             let running = NSRunningApplication::runningApplicationsWithBundleIdentifier(&ns_id);
             if let Some(app) = running.iter().find(|a| !a.isTerminated()) {
                 #[allow(deprecated)]
-                let _ = app.activateWithOptions(
-                    NSApplicationActivationOptions::ActivateIgnoringOtherApps,
-                );
+                let _ = app
+                    .activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
             }
         });
     }
@@ -524,7 +523,8 @@ impl PlatformBackend for MacOsBackend {
             .and_then(|mut g| g.take());
         if let Some(pid) = pid_opt {
             autoreleasepool(|_| {
-                if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+                if let Some(app) =
+                    NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
                     && !app.isTerminated()
                 {
                     #[allow(deprecated)]
@@ -574,8 +574,9 @@ impl PlatformBackend for MacOsBackend {
             layer.setOpaque(false);
         }
 
-        on_native_touch
-            .map(|cb| NativeWindowAttachment::new(attach_macos_touch_recognizers(mtm, &ns_view, cb)))
+        on_native_touch.map(|cb| {
+            NativeWindowAttachment::new(attach_macos_touch_recognizers(mtm, &ns_view, cb))
+        })
     }
 
     fn configure_settings_window(&self, window: &Window, above_launcher: bool) {

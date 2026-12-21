@@ -31,7 +31,9 @@ pub fn synthesize_cue(cue: SoundCue) -> Arc<[f32]> {
         SoundCue::FolderCreate => {
             synthesize_crystal_chord(0.32, &[523.25, 783.99, 1046.5, 1567.98], 1.12, 8.2)
         }
-        SoundCue::EditModeToggle => synthesize_droplet(0.095, 920.0, 1280.0, 2.2, 0.18, 0.003, 28.0),
+        SoundCue::EditModeToggle => {
+            synthesize_droplet(0.095, 920.0, 1280.0, 2.2, 0.18, 0.003, 28.0)
+        }
     };
     Arc::from(samples)
 }
@@ -123,12 +125,7 @@ fn synthesize_silk_swipe(duration: f64) -> Vec<f32> {
     out
 }
 
-fn synthesize_crystal_chord(
-    duration: f64,
-    freqs: &[f64],
-    glide_up: f64,
-    decay: f64,
-) -> Vec<f32> {
+fn synthesize_crystal_chord(duration: f64, freqs: &[f64], glide_up: f64, decay: f64) -> Vec<f32> {
     let sr = f64::from(SYNTH_SAMPLE_RATE);
     let count = frame_count(duration);
     let mut out = Vec::with_capacity(count * 2);

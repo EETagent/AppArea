@@ -1,3 +1,4 @@
+use crate::config::AppEntry;
 use crate::engine::layout::{Point2, Rect2};
 use crate::engine::physics::BubbleRenderState;
 
@@ -77,19 +78,9 @@ impl OpenFolderState {
     #[must_use]
     pub fn snapped_open(folder_id: String, origin_center: Point2, origin_radius: f64) -> Self {
         Self {
-            folder_id,
-            origin_center,
-            origin_radius,
             progress: 1.0,
             progress_vel: 0.0,
-            is_closing: false,
-            is_editing_title: false,
-            title_draft: String::new(),
-            title_before_edit: String::new(),
-            caret_char_idx: 0,
-            caret_blink_elapsed: 0.0,
-            title_hovered: false,
-            focused_member_idx: None,
+            ..Self::opening(folder_id, origin_center, origin_radius)
         }
     }
 
@@ -178,33 +169,16 @@ fn char_to_byte_index(s: &str, char_idx: usize) -> usize {
 }
 
 #[derive(Debug, Clone)]
-pub struct FolderBubbleRenderState {
-    pub folder_id: String,
-    pub name: String,
-    pub global_index: usize,
-    pub page: usize,
-    pub screen_center: Point2,
-    pub radius: f64,
-    pub scale: f32,
-    pub squash_x: f32,
-    pub squash_y: f32,
-    pub hover_glow: f32,
-    pub alpha: f32,
-    pub label_alpha: f32,
-    pub rot_x: f32,
-    pub rot_y: f32,
-    pub rot_z: f32,
-    pub shadow_boost: f32,
-    pub is_dragging: bool,
-    pub is_focused: bool,
+pub struct FolderBubbleRenderState<'a> {
+    pub bubble: BubbleRenderState<'a>,
     pub merge_highlight: f32,
-    pub mini_app_ids: Vec<String>,
+    pub apps: &'a [AppEntry],
 }
 
 #[derive(Debug, Clone)]
-pub struct OpenFolderRenderState {
-    pub folder_id: String,
-    pub title_display: String,
+pub struct OpenFolderRenderState<'a> {
+    pub folder_id: &'a str,
+    pub title_display: &'a str,
     pub sphere_center: Point2,
     pub sphere_radius: f64,
     pub progress: f32,
@@ -214,22 +188,21 @@ pub struct OpenFolderRenderState {
     pub is_editing_title: bool,
     pub caret_char_idx: usize,
     pub caret_visible: bool,
-    pub members: Vec<BubbleRenderState>,
-    pub member_names: Vec<(String, String)>,
+    pub members: Vec<BubbleRenderState<'a>>,
 }
 
-#[derive(Debug, Clone)]
-pub struct FrameRenderSnapshot {
-    pub home_app_bubbles: Vec<BubbleRenderState>,
-    pub home_app_names: Vec<(String, String)>,
-    pub home_folder_bubbles: Vec<FolderBubbleRenderState>,
-    pub open_folder: Option<OpenFolderRenderState>,
+/// A single frame borrows labels and app metadata from the engine.
+#[derive(Debug, Clone, Default)]
+pub struct FrameRenderSnapshot<'a> {
+    pub home_app_bubbles: Vec<BubbleRenderState<'a>>,
+    pub home_folder_bubbles: Vec<FolderBubbleRenderState<'a>>,
+    pub open_folder: Option<OpenFolderRenderState<'a>>,
     pub merge_preview: Option<(Point2, f64, f32)>,
     pub edit_mode_alpha: f32,
     pub back_button_alpha: f32,
     pub back_btn_hovered: bool,
     pub theme_btn_hovered: bool,
     pub new_folder_btn_hovered: bool,
-    pub hovered_ellipsis_id: Option<String>,
-    pub context_menu: Option<ContextMenuState>,
+    pub hovered_ellipsis_id: Option<&'a str>,
+    pub context_menu: Option<&'a ContextMenuState>,
 }

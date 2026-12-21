@@ -15,6 +15,26 @@ use crate::renderer::RendererError;
 pub const MSAA_SAMPLE_COUNT: u32 = 4;
 pub const DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
 
+// The launcher and glyphon pipelines must match both attachments of the same pass.
+pub(super) const LAUNCHER_MSAA: wgpu::MultisampleState = wgpu::MultisampleState {
+    count: MSAA_SAMPLE_COUNT,
+    mask: !0,
+    alpha_to_coverage_enabled: false,
+};
+
+pub(super) fn launcher_depth(
+    write: bool,
+    compare: wgpu::CompareFunction,
+) -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState {
+        format: DEPTH_FORMAT,
+        depth_write_enabled: Some(write),
+        depth_compare: Some(compare),
+        stencil: wgpu::StencilState::default(),
+        bias: wgpu::DepthBiasState::default(),
+    }
+}
+
 /// Shared `Arc<wgpu::Device>` and `Arc<wgpu::Queue>` used across both the fullscreen Launcher
 /// surface and the on-demand zero-dependency Settings window surface.
 pub struct GpuContext {
@@ -88,7 +108,8 @@ impl GpuContext {
         }
 
         let desired_layers = adapter_limits.max_texture_array_layers.clamp(2, 1024);
-        let mut required_limits = Limits::downlevel_defaults().using_resolution(adapter_limits.clone());
+        let mut required_limits =
+            Limits::downlevel_defaults().using_resolution(adapter_limits.clone());
         required_limits.max_texture_array_layers = desired_layers;
         required_limits.max_storage_buffers_per_shader_stage = adapter_limits
             .max_storage_buffers_per_shader_stage
@@ -188,9 +209,15 @@ impl GpuContext {
         };
 
         let alpha_mode = if prefer_transparent {
-            if caps.alpha_modes.contains(&CompositeAlphaMode::PreMultiplied) {
+            if caps
+                .alpha_modes
+                .contains(&CompositeAlphaMode::PreMultiplied)
+            {
                 CompositeAlphaMode::PreMultiplied
-            } else if caps.alpha_modes.contains(&CompositeAlphaMode::PostMultiplied) {
+            } else if caps
+                .alpha_modes
+                .contains(&CompositeAlphaMode::PostMultiplied)
+            {
                 CompositeAlphaMode::PostMultiplied
             } else if caps.alpha_modes.contains(&CompositeAlphaMode::Auto) {
                 CompositeAlphaMode::Auto
