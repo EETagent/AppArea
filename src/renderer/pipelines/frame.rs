@@ -475,13 +475,13 @@ impl LauncherRenderer {
         }
     }
 
-    fn stage_menu(
+    fn stage_menu<'a>(
         &mut self,
-        menu: &ContextMenuState,
+        menu: &'a ContextMenuState,
         l10n: L10n,
         vp_pts: Size2,
         scale: f64,
-        labels: &mut Vec<LabelDrawRequest<'_>>,
+        labels: &mut Vec<LabelDrawRequest<'a>>,
     ) {
         let (card, row_h) =
             EditChromeMetrics::popup_menu_rect(menu.anchor_badge, menu.actions.len(), vp_pts);
@@ -513,7 +513,7 @@ impl LauncherRenderer {
             .push(ChromeInstance::new(ChromeKind::Menu, padded, 1.0).rounded(11.0));
 
         let menu_font_pts = (row_h * 0.42).clamp(13.5, 17.5);
-        for (row_idx, &action) in menu.actions.iter().enumerate() {
+        for (row_idx, action) in menu.actions.iter().enumerate() {
             let row_y = card.y + 8.0 + row_idx as f64 * row_h;
             let is_hov = menu.hovered_row == Some(row_idx);
             if is_hov {
@@ -527,6 +527,9 @@ impl LauncherRenderer {
 
             let action_text = match action {
                 ContextMenuAction::CreateFolder => l10n.action_create_folder(),
+                ContextMenuAction::MoveToFolderMenu => l10n.action_move_to_folder(),
+                ContextMenuAction::MoveToFolder { folder_name, .. } => folder_name.as_str(),
+                ContextMenuAction::BackToRootMenu => l10n.action_back(),
                 ContextMenuAction::OpenFolder => l10n.action_open_folder(),
                 ContextMenuAction::RenameFolder => l10n.action_rename_folder(),
                 ContextMenuAction::DeleteFolder => l10n.action_delete_folder(),
@@ -535,7 +538,7 @@ impl LauncherRenderer {
             };
             let text_top_pts = row_y + (row_h - menu_font_pts * 1.24) * 0.5;
             labels.push(LabelDrawRequest {
-                app_id: format!("__ctx_row_{row_idx}_{action:?}").into(),
+                app_id: format!("__ctx_row_{row_idx}").into(),
                 text: action_text,
                 center_x_px: ((card.x + card.width * 0.5) * scale) as f32,
                 top_y_px: (text_top_pts * scale) as f32,

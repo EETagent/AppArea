@@ -104,6 +104,8 @@ impl L10n {
         // Folders and edit mode
         folder_default_name_prefix: "Složka", "Folder";
         action_create_folder: "Vytvořit složku", "Create Folder";
+        action_move_to_folder: "Přesunout do složky ›", "Move to Folder ›";
+        action_back: "‹ Zpět", "‹ Back";
         action_open_folder: "Otevřít složku", "Open Folder";
         action_rename_folder: "Přejmenovat složku", "Rename Folder";
         action_delete_folder: "Odstranit složku", "Delete Folder";

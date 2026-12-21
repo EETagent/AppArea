@@ -713,7 +713,8 @@ impl EditChromeMetrics {
         viewport: Size2,
     ) -> (Rect2, f64) {
         let rows = item_count.max(1);
-        let row_h = (viewport.height * 0.052).clamp(34.0, 44.0);
+        let max_row_h = ((viewport.height - 52.0).max(40.0)) / rows as f64;
+        let row_h = (viewport.height * 0.052).clamp(34.0, 44.0).min(max_row_h);
         let pad_y = 8.0;
         let card_w = (viewport.width * 0.145).clamp(176.0, 232.0);
         let card_h = rows as f64 * row_h + pad_y * 2.0;

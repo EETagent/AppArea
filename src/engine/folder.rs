@@ -4,9 +4,15 @@ use crate::engine::physics::BubbleRenderState;
 
 pub const MAX_FOLDER_NAME_CHARS: usize = 32;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContextMenuAction {
     CreateFolder,
+    MoveToFolderMenu,
+    MoveToFolder {
+        folder_id: String,
+        folder_name: String,
+    },
+    BackToRootMenu,
     OpenFolder,
     RenameFolder,
     DeleteFolder,

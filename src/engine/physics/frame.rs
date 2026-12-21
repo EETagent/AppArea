@@ -3,7 +3,7 @@ use crate::config::settings::VitaSettings;
 use crate::config::{GridItem, MAX_FOLDER_ITEMS};
 use crate::engine::animation::{LaunchAnimationPhase, build_launching_bubble_state, smoothstep};
 use crate::engine::folder::{FolderBubbleRenderState, FrameRenderSnapshot, OpenFolderRenderState};
-use crate::engine::layout::{FolderViewMetrics, Point2, Size2, VitaGridMetrics};
+use crate::engine::layout::{EditChromeMetrics, FolderViewMetrics, Point2, Size2, VitaGridMetrics};
 
 impl BubbleRenderState<'_> {
     fn from_body(body: Option<&BubbleBody>, is_focused: bool, tilt: f32) -> Self {
@@ -205,10 +205,14 @@ impl VitaPhysicsEngine {
             match item {
                 GridItem::App(_) => home_app_bubbles.push(bubble),
                 GridItem::Folder(folder) => {
-                    let is_merge = self.merge_target_id.as_deref() == Some(item_id);
+                    let merge_highlight = if self.merge_target_id.as_deref() == Some(item_id) {
+                        self.merge_preview_progress.max(0.35) as f32
+                    } else {
+                        0.0
+                    };
                     home_folder_bubbles.push(FolderBubbleRenderState {
                         bubble,
-                        merge_highlight: f32::from(is_merge),
+                        merge_highlight,
                         apps: &folder.apps,
                     });
                 }
@@ -336,9 +340,16 @@ impl VitaPhysicsEngine {
         home_folder_bubbles.sort_by_key(|folder| folder.bubble.draw_order());
 
         let merge_preview = if self.merge_preview_progress > 0.01 {
+            let chrome = EditChromeMetrics::new(viewport, metrics);
+            let (_, edit_zoom) = chrome.home_slot_transform(
+                Point2::new(metrics.center_x, metrics.center_y),
+                0.0,
+                metrics,
+                f64::from(self.edit_mode_alpha),
+            );
             Some((
                 self.merge_preview_center,
-                metrics.bubble_radius * (1.28 + 0.14 * self.merge_preview_progress),
+                metrics.bubble_radius * edit_zoom * (1.26 + 0.16 * self.merge_preview_progress),
                 self.merge_preview_progress as f32,
             ))
         } else {

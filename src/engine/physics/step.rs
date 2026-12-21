@@ -10,7 +10,9 @@ use crate::engine::layout::{EditChromeMetrics, FolderViewMetrics, Point2, Size2,
 
 const MAX_FRAME_DT: f64 = 0.033;
 const MAX_SUBSTEP_DT: f64 = 1.0 / 240.0;
-const REORDER_GAP_DWELL_SECS: f64 = 0.14;
+const APP_MERGE_DWELL_SECS: f64 = 0.24;
+const APP_REORDER_DWELL_SECS: f64 = 0.11;
+const FOLDER_REORDER_DWELL_SECS: f64 = 0.22;
 const FOLDER_DRAG_OUT_DWELL_SECS: f64 = 0.18;
 
 impl BubbleBody {
@@ -101,7 +103,7 @@ impl VitaPhysicsEngine {
         let folder = FolderViewMetrics::new(viewport, settings);
         let dismiss_duration = (settings.background_fade_duration * 0.86).max(0.32);
         for _ in 0..substeps {
-            self.step_interactions(dt, viewport, settings, &folder);
+            self.step_interactions(dt, viewport, settings, &metrics, &chrome, &folder);
             self.step_presentation(dt, &metrics, settings, dismiss_duration);
             if self.pending_dismiss_finish_frames > 0 {
                 break;
@@ -120,6 +122,8 @@ impl VitaPhysicsEngine {
         dt: f64,
         viewport: Size2,
         settings: &VitaSettings,
+        metrics: &VitaGridMetrics,
+        chrome: &EditChromeMetrics,
         fm: &FolderViewMetrics,
     ) {
         self.elapsed_time += dt;
@@ -138,34 +142,65 @@ impl VitaPhysicsEngine {
             self.edit_mode_alpha = target_edit;
         }
 
-        // Smooth merge-into-folder crystal preview halo
-        let merge_target_is_app = self.merge_target_id.as_deref().is_some_and(|tid| {
-            self.items
-                .iter()
-                .any(|it| it.as_app().is_some_and(|a| a.id == tid))
-        });
-        let merge_goal = if merge_target_is_app { 1.0 } else { 0.0 };
+        // Smooth crystal halo around any locked folder or app merge target
+        let merge_goal = if self.merge_target_id.is_some() { 1.0 } else { 0.0 };
         self.merge_preview_progress +=
-            (merge_goal - self.merge_preview_progress) * (dt * 15.0).min(1.0);
+            (merge_goal - self.merge_preview_progress) * (dt * 16.0).min(1.0);
+        if let Some(tid) = self.merge_target_id.as_deref()
+            && let Some(body) = self.bodies.get(tid)
+            && body.initialized
+        {
+            self.merge_preview_center = Point2::new(body.pos[0], body.pos[1]);
+        }
 
-        // Advance pending gap reorder dwell so dragging through the gap swaps cleanly without chasing merge targets
-        if let (Some(drag_id), Some(target_idx)) =
-            (self.dragging_app_id.as_deref(), self.pending_reorder_idx)
+        let drag_vel_decay = (-18.0 * dt).exp();
+        self.drag_vel[0] *= drag_vel_decay;
+        self.drag_vel[1] *= drag_vel_decay;
+
+        // Advance asymmetric app-on-app hold dwell OR folder-safe gap reorder dwell
+        if let Some(drag_id) = self.dragging_app_id.as_deref()
             && self.dragging_from_folder.is_none()
             && self.merge_target_id.is_none()
         {
-            self.pending_reorder_elapsed += dt;
-            if self.pending_reorder_elapsed >= REORDER_GAP_DWELL_SECS {
-                if let Some(cur_idx) = self.items.iter().position(|it| it.id() == drag_id)
-                    && target_idx < self.items.len()
-                    && target_idx != cur_idx
-                {
-                    let moved = self.items.remove(cur_idx);
-                    self.items.insert(target_idx, moved);
-                    self.emit_layout_changed();
+            if let Some(target_id) = self.pending_app_merge_id.as_deref() {
+                if self.drag_vel[0].hypot(self.drag_vel[1]) < 260.0 {
+                    self.pending_app_merge_elapsed += dt;
+                    if self.pending_app_merge_elapsed >= APP_MERGE_DWELL_SECS {
+                        self.merge_target_id = Some(target_id.to_owned());
+                        self.pending_app_merge_id = None;
+                        self.pending_app_merge_elapsed = 0.0;
+                        self.pending_reorder_idx = None;
+                        self.pending_reorder_elapsed = 0.0;
+                        self.events.push(EngineEvent::Sound(SoundCue::HoverTick));
+                    }
                 }
-                self.pending_reorder_idx = None;
-                self.pending_reorder_elapsed = 0.0;
+            } else if let Some(target_idx) = self.pending_reorder_idx
+                && let Some(target_item) = self.items.get(target_idx)
+            {
+                let dragged_center = self.dragged_bubble_center(self.drag_current_pointer);
+                if self.is_approaching_accepting_folder(target_idx, dragged_center, metrics, chrome)
+                {
+                    self.pending_reorder_elapsed = 0.0;
+                } else {
+                    let dwell = if Self::is_accepting_folder(target_item) {
+                        FOLDER_REORDER_DWELL_SECS
+                    } else {
+                        APP_REORDER_DWELL_SECS
+                    };
+                    self.pending_reorder_elapsed += dt;
+                    if self.pending_reorder_elapsed >= dwell {
+                        if let Some(cur_idx) = self.items.iter().position(|it| it.id() == drag_id)
+                            && target_idx < self.items.len()
+                            && target_idx != cur_idx
+                        {
+                            let moved = self.items.remove(cur_idx);
+                            self.items.insert(target_idx, moved);
+                            self.emit_layout_changed();
+                        }
+                        self.pending_reorder_idx = None;
+                        self.pending_reorder_elapsed = 0.0;
+                    }
+                }
             }
         }
 
@@ -534,6 +569,11 @@ impl VitaPhysicsEngine {
             .and_then(|id| self.bodies.get(id).map(|body| (id, body.pos)));
 
         let folder_is_open = self.is_folder_open();
+        let dragged_is_app = self.dragging_app_id.as_deref().is_some_and(|id| {
+            self.items
+                .iter()
+                .any(|it| it.as_app().is_some_and(|a| a.id == id))
+        });
         let num_rows = metrics.grid.num_rows().max(1);
         let center_pt = [metrics.center_x, metrics.center_y];
         let edit_a = f64::from(self.edit_mode_alpha);
@@ -619,14 +659,21 @@ impl VitaPhysicsEngine {
             }
 
             if self.dragging_app_id.as_deref() == Some(item_id) {
-                let lifted_scale = if self.merge_target_id.is_some() {
-                    0.88
-                } else if self.dragging_via_touch {
-                    1.14
+                let (effective_center, lifted_scale) = if self.merge_target_id.is_some() {
+                    (
+                        Point2::new(
+                            drag_center.x + (self.merge_preview_center.x - drag_center.x) * 0.24,
+                            drag_center.y + (self.merge_preview_center.y - drag_center.y) * 0.24,
+                        ),
+                        0.80 * edit_zoom,
+                    )
                 } else {
-                    1.18
+                    (
+                        drag_center,
+                        (if self.dragging_via_touch { 1.14 } else { 1.18 }) * edit_zoom,
+                    )
                 };
-                body.drag(drag_center, lifted_scale, settings, dt);
+                body.drag(effective_center, lifted_scale, settings, dt);
                 let drag_target_rot_z = (body.vel[0] * 0.00010 * tilt_strength).clamp(-0.14, 0.14);
                 body.rot_z_vel +=
                     ((drag_target_rot_z - body.rot_z) * 160.0 - body.rot_z_vel * 12.0) * dt;
@@ -664,8 +711,12 @@ impl VitaPhysicsEngine {
             let is_merge_target = self.merge_target_id.as_deref() == Some(item_id);
             let is_pressed_this = self.pressed_app_id.as_deref() == Some(item_id);
             if is_merge_target {
-                target_scale = 1.16 * edit_zoom;
+                target_scale = 1.18 * edit_zoom;
                 target_hover_glow = 1.0;
+                hover_offset = [
+                    ((drag_center.x - base_target[0]) * 0.14).clamp(-12.0, 12.0),
+                    ((drag_center.y - base_target[1]) * 0.14).clamp(-12.0, 12.0),
+                ];
             } else if is_pressed_this
                 && self.launch_state.is_none()
                 && !self.is_opening
@@ -713,9 +764,13 @@ impl VitaPhysicsEngine {
                 }
             }
 
-            // 3. Buoyant neighbor water-repulsion ripple (suppressed on merge target so drop stays steady)
+            // 3. Buoyant neighbor water-repulsion ripple (suppressed on merge targets & accepting folders so they never dodge!)
+            let hold_steady_for_merge = is_merge_target
+                || (dragged_is_app
+                    && (Self::is_accepting_folder(item)
+                        || self.pending_app_merge_id.as_deref() == Some(item_id)));
             let mut neighbor_push = [0.0, 0.0];
-            if !is_merge_target
+            if !hold_steady_for_merge
                 && !folder_is_open
                 && let Some((src_id, src_pos)) = active_source
                 && src_id != item_id

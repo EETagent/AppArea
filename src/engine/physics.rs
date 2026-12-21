@@ -164,10 +164,15 @@ pub struct VitaPhysicsEngine {
     pub merge_target_id: Option<String>,
     merge_preview_progress: f64,
     merge_preview_center: Point2,
+    pending_app_merge_id: Option<String>,
+    pending_app_merge_elapsed: f64,
     dragging_from_folder: Option<String>,
     drag_outside_folder_elapsed: f64,
     pending_reorder_idx: Option<usize>,
     pending_reorder_elapsed: f64,
+    last_drag_center: Option<Point2>,
+    last_drag_time: f64,
+    drag_vel: [f64; 2],
     next_folder_seq: u64,
     default_folder_prefix: String,
 
@@ -239,10 +244,15 @@ impl VitaPhysicsEngine {
             merge_target_id: None,
             merge_preview_progress: 0.0,
             merge_preview_center: Point2::default(),
+            pending_app_merge_id: None,
+            pending_app_merge_elapsed: 0.0,
             dragging_from_folder: None,
             drag_outside_folder_elapsed: 0.0,
             pending_reorder_idx: None,
             pending_reorder_elapsed: 0.0,
+            last_drag_center: None,
+            last_drag_time: 0.0,
+            drag_vel: [0.0, 0.0],
             next_folder_seq: 1,
             default_folder_prefix: "Folder".to_owned(),
             pointer_location: None,
@@ -1046,6 +1056,88 @@ impl VitaPhysicsEngine {
         true
     }
 
+    fn accepting_folders_excluding(&self, exclude_folder_id: Option<&str>) -> Vec<(String, String)> {
+        self.items
+            .iter()
+            .filter_map(GridItem::as_folder)
+            .filter(|f| {
+                f.apps.len() < MAX_FOLDER_ITEMS && exclude_folder_id.is_none_or(|ex| f.id != ex)
+            })
+            .map(|f| (f.id.clone(), f.name.clone()))
+            .collect()
+    }
+
+    /// Moves an app from the Home Grid or another folder directly into `target_folder_id`.
+    pub fn move_app_to_folder(
+        &mut self,
+        app_id: &str,
+        from_folder_id: Option<&str>,
+        target_folder_id: &str,
+        viewport: Size2,
+        settings: &VitaSettings,
+    ) -> bool {
+        let Some(src_fid) = from_folder_id else {
+            return self
+                .merge_app_into_target(app_id, target_folder_id, viewport, settings)
+                .is_some();
+        };
+        if src_fid == target_folder_id
+            || self
+                .find_folder(target_folder_id)
+                .is_none_or(|f| f.apps.len() >= MAX_FOLDER_ITEMS)
+        {
+            return false;
+        }
+        let Some(src_idx) = self
+            .items
+            .iter()
+            .position(|it| it.as_folder().is_some_and(|f| f.id == src_fid))
+        else {
+            return false;
+        };
+        let (app, src_empty) = {
+            let Some(src) = self.items[src_idx].as_folder_mut() else {
+                return false;
+            };
+            let Some(pos) = src.apps.iter().position(|a| a.id == app_id) else {
+                return false;
+            };
+            (src.apps.remove(pos), src.apps.is_empty())
+        };
+        if src_empty {
+            self.items.remove(src_idx);
+            self.bodies.remove(src_fid);
+            if self
+                .open_folder
+                .as_ref()
+                .is_some_and(|f| f.folder_id == src_fid)
+            {
+                self.open_folder = None;
+            }
+        }
+        let Some(dst) = self.find_folder_mut(target_folder_id) else {
+            return false;
+        };
+        dst.apps.push(app);
+
+        let metrics = VitaGridMetrics::new(viewport, settings);
+        if let Some(body) = self.bodies.get_mut(target_folder_id) {
+            body.squash_vel -= 4.6 * settings.jelly_squash_strength;
+            body.scale_vel += 2.6;
+            let center = Point2::new(body.pos[0], body.pos[1]);
+            self.spawn_ripple(
+                center,
+                metrics.bubble_radius * 0.65,
+                metrics.bubble_radius * 2.65,
+                0.50,
+                0.88,
+            );
+        }
+        self.events.push(EngineEvent::Sound(SoundCue::FolderCreate));
+        self.emit_layout_changed();
+        true
+    }
+
     /// Opens the PS Vita `...` frosted action popup for any Home Grid or Opened Folder bubble.
     pub fn open_context_menu_for_target(
         &mut self,
@@ -1053,11 +1145,16 @@ impl VitaPhysicsEngine {
         in_folder_id: Option<String>,
         anchor_badge: Point2,
     ) {
+        let has_move_targets = !self
+            .accepting_folders_excluding(in_folder_id.as_deref())
+            .is_empty();
         let actions = if in_folder_id.is_some() {
-            vec![
-                ContextMenuAction::RemoveFromFolder,
-                ContextMenuAction::LaunchApp,
-            ]
+            let mut list = vec![ContextMenuAction::RemoveFromFolder];
+            if has_move_targets {
+                list.push(ContextMenuAction::MoveToFolderMenu);
+            }
+            list.push(ContextMenuAction::LaunchApp);
+            list
         } else if self
             .items
             .iter()
@@ -1069,10 +1166,13 @@ impl VitaPhysicsEngine {
                 ContextMenuAction::DeleteFolder,
             ]
         } else {
-            vec![
-                ContextMenuAction::CreateFolder,
-                ContextMenuAction::LaunchApp,
-            ]
+            let mut list = Vec::with_capacity(3);
+            if has_move_targets {
+                list.push(ContextMenuAction::MoveToFolderMenu);
+            }
+            list.push(ContextMenuAction::CreateFolder);
+            list.push(ContextMenuAction::LaunchApp);
+            list
         };
 
         self.context_menu = Some(ContextMenuState {
@@ -1096,6 +1196,39 @@ impl VitaPhysicsEngine {
         match action {
             ContextMenuAction::CreateFolder => {
                 let _ = self.create_folder_from_app(&menu.target_id, true, viewport, settings);
+            }
+            ContextMenuAction::MoveToFolderMenu => {
+                let mut actions: Vec<ContextMenuAction> = self
+                    .accepting_folders_excluding(menu.in_folder_id.as_deref())
+                    .into_iter()
+                    .map(|(folder_id, folder_name)| ContextMenuAction::MoveToFolder {
+                        folder_id,
+                        folder_name,
+                    })
+                    .collect();
+                actions.push(ContextMenuAction::BackToRootMenu);
+                self.context_menu = Some(ContextMenuState {
+                    actions,
+                    hovered_row: None,
+                    ..menu
+                });
+                self.events.push(EngineEvent::Sound(SoundCue::HoverTick));
+            }
+            ContextMenuAction::MoveToFolder { folder_id, .. } => {
+                let _ = self.move_app_to_folder(
+                    &menu.target_id,
+                    menu.in_folder_id.as_deref(),
+                    &folder_id,
+                    viewport,
+                    settings,
+                );
+            }
+            ContextMenuAction::BackToRootMenu => {
+                self.open_context_menu_for_target(
+                    &menu.target_id,
+                    menu.in_folder_id,
+                    menu.anchor_badge,
+                );
             }
             ContextMenuAction::OpenFolder => {
                 let _ = self.open_folder_by_id(&menu.target_id, viewport, settings);
@@ -1265,10 +1398,8 @@ impl VitaPhysicsEngine {
         self.dragging_app_id = None;
         self.dragging_from_folder = None;
         self.dragging_via_touch = false;
-        self.merge_target_id = None;
+        self.reset_drag_intent();
         self.merge_preview_progress = 0.0;
-        self.pending_reorder_idx = None;
-        self.pending_reorder_elapsed = 0.0;
         self.pressed_app_id = None;
         self.hovered_app_id = None;
         self.hovered_ellipsis_id = None;
@@ -1360,10 +1491,8 @@ impl VitaPhysicsEngine {
         self.dragging_app_id = None;
         self.dragging_from_folder = None;
         self.dragging_via_touch = false;
-        self.merge_target_id = None;
+        self.reset_drag_intent();
         self.merge_preview_progress = 0.0;
-        self.pending_reorder_idx = None;
-        self.pending_reorder_elapsed = 0.0;
         self.pressed_app_id = None;
         self.background_alpha = 1.0;
         self.ui_chrome_alpha = 1.0;
@@ -1420,10 +1549,8 @@ impl VitaPhysicsEngine {
         self.dragging_app_id = None;
         self.dragging_from_folder = None;
         self.dragging_via_touch = false;
-        self.merge_target_id = None;
+        self.reset_drag_intent();
         self.merge_preview_progress = 0.0;
-        self.pending_reorder_idx = None;
-        self.pending_reorder_elapsed = 0.0;
         self.pressed_app_id = None;
         self.hovered_app_id = None;
         self.hovered_ellipsis_id = None;
@@ -1464,10 +1591,8 @@ impl VitaPhysicsEngine {
         self.dragging_app_id = None;
         self.dragging_from_folder = None;
         self.dragging_via_touch = false;
-        self.merge_target_id = None;
+        self.reset_drag_intent();
         self.merge_preview_progress = 0.0;
-        self.pending_reorder_idx = None;
-        self.pending_reorder_elapsed = 0.0;
         self.pressed_app_id = None;
         self.hovered_app_id = None;
         self.hovered_ellipsis_id = None;
@@ -1631,9 +1756,58 @@ impl VitaPhysicsEngine {
         self.drag_outside_folder_elapsed = 0.0;
         self.dragging_via_touch = false;
         self.hovered_app_id = None;
+        self.reset_drag_intent();
+    }
+
+    fn reset_drag_intent(&mut self) {
         self.merge_target_id = None;
+        self.pending_app_merge_id = None;
+        self.pending_app_merge_elapsed = 0.0;
         self.pending_reorder_idx = None;
         self.pending_reorder_elapsed = 0.0;
+        self.last_drag_center = None;
+        self.drag_vel = [0.0, 0.0];
+    }
+
+    pub(super) fn is_accepting_folder(item: &GridItem) -> bool {
+        item.as_folder()
+            .is_some_and(|f| f.apps.len() < MAX_FOLDER_ITEMS)
+    }
+
+    pub(super) fn current_page_slot_transform(
+        &self,
+        slot_in_page: usize,
+        metrics: &VitaGridMetrics,
+        chrome: &EditChromeMetrics,
+    ) -> (Point2, f64) {
+        let (_, _, raw_pos) = metrics.slot_position(slot_in_page);
+        chrome.home_slot_transform(raw_pos, 0.0, metrics, f64::from(self.edit_mode_alpha))
+    }
+
+    pub(super) fn is_approaching_accepting_folder(
+        &self,
+        target_idx: usize,
+        dragged_center: Point2,
+        metrics: &VitaGridMetrics,
+        chrome: &EditChromeMetrics,
+    ) -> bool {
+        let Some(item) = self.items.get(target_idx) else {
+            return false;
+        };
+        if !Self::is_accepting_folder(item) {
+            return false;
+        }
+        let per_page = metrics.grid.items_per_page().max(1);
+        let (slot_pos, zoom) =
+            self.current_page_slot_transform(target_idx % per_page, metrics, chrome);
+        let dx = slot_pos.x - dragged_center.x;
+        let dy = slot_pos.y - dragged_center.y;
+        let dist = dx.hypot(dy);
+        if dist < 1.0 || dist > metrics.bubble_radius * zoom * 3.2 {
+            return false;
+        }
+        let speed = self.drag_vel[0].hypot(self.drag_vel[1]);
+        speed > 25.0 && (self.drag_vel[0] * dx + self.drag_vel[1] * dy) / (speed * dist) > 0.55
     }
 
     fn inject_scroll_tilt_kick(&mut self, direction: f64, magnitude: f64) {
@@ -1927,7 +2101,7 @@ impl VitaPhysicsEngine {
         // 1. Active `...` frosted popup menu
         if let Some(menu) = self.context_menu.clone() {
             if let Some(row) = self.hit_test_context_menu_row(point, viewport)
-                && let Some(&action) = menu.actions.get(row)
+                && let Some(action) = menu.actions.get(row).cloned()
             {
                 self.execute_context_menu_action(menu, action, viewport, settings);
             } else {
@@ -2125,9 +2299,7 @@ impl VitaPhysicsEngine {
         self.drag_current_pointer = pointer;
         self.pointer_location = Some(pointer);
         self.edge_flip_cooldown = 0.0;
-        self.merge_target_id = None;
-        self.pending_reorder_idx = None;
-        self.pending_reorder_elapsed = 0.0;
+        self.reset_drag_intent();
 
         let bubble_radius = if self.dragging_from_folder.is_some() {
             FolderViewMetrics::new(viewport, settings).bubble_radius
@@ -2156,6 +2328,8 @@ impl VitaPhysicsEngine {
             0.46,
             0.78,
         );
+        self.last_drag_center = Some(self.dragged_bubble_center(pointer));
+        self.last_drag_time = self.elapsed_time;
         self.events.push(EngineEvent::Sound(SoundCue::BubblePick));
         true
     }
@@ -2217,88 +2391,115 @@ impl VitaPhysicsEngine {
         )
     }
 
-    /// Evaluates home-grid merge-core locking vs. reorder slot swapping for the currently dragged item.
+    /// Evaluates asymmetric home-grid folder capture, deliberate app-on-app folder creation,
+    /// and Edit-Mode-aware gap reordering for the currently dragged item.
     fn evaluate_home_drag_target(
         &mut self,
         drag_id: &str,
         dragged_center: Point2,
-        allow_immediate_reorder: bool,
         viewport: Size2,
         settings: &VitaSettings,
     ) {
         let metrics = VitaGridMetrics::new(viewport, settings);
+        let chrome = EditChromeMetrics::new(viewport, &metrics);
         let Some(current_idx) = self.items.iter().position(|it| it.id() == drag_id) else {
-            self.merge_target_id = None;
+            self.reset_drag_intent();
             return;
         };
         let dragged_is_app = self.items[current_idx].as_app().is_some();
+        let per_page = metrics.grid.items_per_page().max(1);
+        let page_start = self.current_page * per_page;
+        let page_end = (page_start + per_page).min(self.items.len());
 
-        // Check merge core against every OTHER visible item on the current page (apps can merge into apps or non-full folders)
-        let mut best_merge: Option<(String, Point2, f64)> = None;
-        if dragged_is_app {
-            let per_page = metrics.grid.items_per_page().max(1);
-            let page_start = self.current_page * per_page;
-            let page_end = (page_start + per_page).min(self.items.len());
-            for (idx, item) in self
-                .items
-                .iter()
-                .enumerate()
-                .take(page_end)
-                .skip(page_start)
-            {
-                if item.id() == drag_id {
-                    continue;
+        let mut best_folder: Option<(String, Point2, f64)> = None;
+        let mut best_app: Option<(String, usize, Point2, f64)> = None;
+        let mut nearest: Option<(usize, f64)> = None;
+
+        for (idx, item) in self
+            .items
+            .iter()
+            .enumerate()
+            .take(page_end)
+            .skip(page_start)
+        {
+            let (slot_pos, edit_zoom) =
+                self.current_page_slot_transform(idx - page_start, &metrics, &chrome);
+            let r = metrics.bubble_radius * edit_zoom;
+            let dist = dragged_center.dist(slot_pos);
+
+            if nearest.is_none_or(|(_, prev_d)| dist < prev_d) {
+                nearest = Some((idx, dist));
+            }
+            if !dragged_is_app || item.id() == drag_id {
+                continue;
+            }
+
+            let is_locked = self.merge_target_id.as_deref() == Some(item.id());
+            if Self::is_accepting_folder(item) {
+                let cap_r = r * if is_locked { 1.46 } else { 1.26 };
+                if dist <= cap_r && best_folder.as_ref().is_none_or(|(_, _, d)| dist < *d) {
+                    best_folder = Some((item.id().to_owned(), slot_pos, dist));
                 }
-                let can_accept = match item {
-                    GridItem::App(_) => true,
-                    GridItem::Folder(f) => f.apps.len() < MAX_FOLDER_ITEMS,
-                };
-                if !can_accept {
-                    continue;
-                }
-                let (_, _, slot_pos) = metrics.slot_position(idx - page_start);
-                let merge_r = if item.is_folder() {
-                    metrics.bubble_radius * 0.94
-                } else {
-                    metrics.bubble_radius * 0.84
-                };
-                let dist = dragged_center.dist(slot_pos);
-                if dist <= merge_r
-                    && best_merge
-                        .as_ref()
-                        .is_none_or(|(_, _, prev_d)| dist < *prev_d)
-                {
-                    best_merge = Some((item.id().to_owned(), slot_pos, dist));
+            } else if item.as_app().is_some() {
+                let cap_r = r * if is_locked { 0.86 } else { 0.68 };
+                if dist <= cap_r && best_app.as_ref().is_none_or(|(_, _, _, d)| dist < *d) {
+                    best_app = Some((item.id().to_owned(), idx, slot_pos, dist));
                 }
             }
         }
 
-        if let Some((target_id, target_pos, _)) = best_merge {
+        // 1. Existing non-full folders catch immediately with forgiving hysteresis
+        if let Some((target_id, target_pos, _)) = best_folder {
+            if self.merge_target_id.as_deref() != Some(target_id.as_str()) {
+                self.events.push(EngineEvent::Sound(SoundCue::HoverTick));
+            }
             self.merge_target_id = Some(target_id);
             self.merge_preview_center = target_pos;
+            self.pending_app_merge_id = None;
+            self.pending_app_merge_elapsed = 0.0;
             self.pending_reorder_idx = None;
             self.pending_reorder_elapsed = 0.0;
             return;
         }
 
-        // Outside any merge core: clear merge target & perform reorder
+        // 2. Plain apps require brief centered dwell before locking into new-folder creation
+        if let Some((target_id, target_idx, target_pos, _)) = best_app {
+            self.merge_preview_center = target_pos;
+            if self.merge_target_id.as_deref() == Some(target_id.as_str()) {
+                self.pending_app_merge_id = None;
+                self.pending_app_merge_elapsed = 0.0;
+                self.pending_reorder_idx = None;
+                self.pending_reorder_elapsed = 0.0;
+                return;
+            }
+            self.merge_target_id = None;
+            if self.pending_app_merge_id.as_deref() != Some(target_id.as_str()) {
+                self.pending_app_merge_id = Some(target_id);
+                self.pending_app_merge_elapsed = 0.0;
+            }
+            // Release before dwell completes cleanly swaps into this slot (visual honesty)
+            self.pending_reorder_idx = (target_idx != current_idx).then_some(target_idx);
+            self.pending_reorder_elapsed = 0.0;
+            return;
+        }
+
+        // 3. Gap / corridor outside merge zones: clear merge lock & evaluate reorder
         self.merge_target_id = None;
-        let Some(target_idx) =
-            metrics.nearest_index(dragged_center, self.current_page, self.items.len())
-        else {
+        self.pending_app_merge_id = None;
+        self.pending_app_merge_elapsed = 0.0;
+
+        let Some((target_idx, _)) = nearest else {
             self.pending_reorder_idx = None;
             self.pending_reorder_elapsed = 0.0;
             return;
         };
-
         if target_idx == current_idx {
             self.pending_reorder_idx = None;
             self.pending_reorder_elapsed = 0.0;
             return;
         }
 
-        // Folders can't merge, so reorder immediately; for apps, use brief gap dwell unless clearly past target
-        if !dragged_is_app || allow_immediate_reorder {
+        if !dragged_is_app {
             let moved = self.items.remove(current_idx);
             self.items.insert(target_idx, moved);
             self.pending_reorder_idx = None;
@@ -2337,9 +2538,9 @@ impl VitaPhysicsEngine {
             self.drag_outside_folder_elapsed = 0.0;
             self.dragging_via_touch = false;
             self.edge_flip_cooldown = 0.0;
-            self.merge_target_id = None;
-            self.pending_reorder_idx = None;
-            self.pending_reorder_elapsed = 0.0;
+            self.reset_drag_intent();
+            self.last_drag_center = Some(self.dragged_bubble_center(start_point));
+            self.last_drag_time = self.elapsed_time;
             if let Some(body) = self.bodies.get_mut(&pressed) {
                 body.squash_vel += 3.6 * settings.jelly_squash_strength;
                 body.scale_vel += 2.6;
@@ -2351,6 +2552,15 @@ impl VitaPhysicsEngine {
             return;
         };
         let dragged_center = self.dragged_bubble_center(point);
+        if let Some(prev) = self.last_drag_center {
+            let dt = (self.elapsed_time - self.last_drag_time).clamp(1.0 / 120.0, 0.05);
+            let vx = ((dragged_center.x - prev.x) / dt).clamp(-1200.0, 1200.0);
+            let vy = ((dragged_center.y - prev.y) / dt).clamp(-1200.0, 1200.0);
+            self.drag_vel[0] = self.drag_vel[0] * 0.45 + vx * 0.55;
+            self.drag_vel[1] = self.drag_vel[1] * 0.45 + vy * 0.55;
+        }
+        self.last_drag_center = Some(dragged_center);
+        self.last_drag_time = self.elapsed_time;
 
         // Case A: Dragging an app INSIDE an Opened Folder (reorder within 3-4-3, or drag outside sphere to pop out!)
         if let Some(folder_id) = self.dragging_from_folder.clone() {
@@ -2393,7 +2603,7 @@ impl VitaPhysicsEngine {
             }
         }
 
-        self.evaluate_home_drag_target(&drag_id, dragged_center, false, viewport, settings);
+        self.evaluate_home_drag_target(&drag_id, dragged_center, viewport, settings);
     }
 
     pub fn handle_release(
@@ -2407,7 +2617,13 @@ impl VitaPhysicsEngine {
         let was_from_folder = self.dragging_from_folder.take();
         let was_merge_target = self.merge_target_id.take();
         let was_pending_reorder = self.pending_reorder_idx.take();
-        self.pending_reorder_elapsed = 0.0;
+        let dragged_center = self.dragged_bubble_center(point);
+        let skip_folder_reorder = was_pending_reorder.is_some_and(|idx| {
+            let m = VitaGridMetrics::new(viewport, settings);
+            let c = EditChromeMetrics::new(viewport, &m);
+            self.is_approaching_accepting_folder(idx, dragged_center, &m, &c)
+        });
+        self.reset_drag_intent();
         self.drag_outside_folder_elapsed = 0.0;
 
         let was_pressed_id = self.pressed_app_id.take();
@@ -2455,7 +2671,8 @@ impl VitaPhysicsEngine {
             }
 
             // 3. If user released cleanly inside a pending gap reorder slot, finalize that reorder right away
-            if let Some(target_idx) = was_pending_reorder
+            if !skip_folder_reorder
+                && let Some(target_idx) = was_pending_reorder
                 && let Some(cur_idx) = self.items.iter().position(|it| it.id() == dropped_id)
                 && target_idx < self.items.len()
                 && target_idx != cur_idx
@@ -2981,8 +3198,13 @@ mod tests {
         let b0 = metrics.geometry(0).position;
         let b1 = metrics.geometry(1).position;
 
+        // Deliberate brief hold over another plain app locks new-folder creation
         assert!(engine.handle_mouse_down(b0, vp, &settings));
         engine.handle_drag_move(b1, b0, vp, &settings);
+        assert!(engine.merge_target_id.is_none());
+        for _ in 0..45 {
+            engine.step(1.0 / 120.0, vp, &settings);
+        }
         assert_eq!(engine.merge_target_id.as_deref(), Some("app.1"));
 
         engine.handle_release(b1, false, vp, &settings);
@@ -3006,6 +3228,146 @@ mod tests {
                 .merge_app_into_target("app.10", &fid, vp, &settings)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn approaching_folder_never_swaps_and_catches_app_in_normal_and_edit_mode() {
+        let settings = VitaSettings::default();
+        let vp = Size2::new(1440.0, 900.0);
+        let mut engine = VitaPhysicsEngine::new();
+        engine.set_apps(sample_apps(10));
+        engine.snap_to_steady_state(0, vp, &settings);
+
+        let fid = engine
+            .create_folder_from_app("app.1", false, vp, &settings)
+            .expect("folder at slot 1");
+        let metrics = VitaGridMetrics::new(vp, &settings);
+        let b0 = metrics.geometry(0).position;
+        let b1 = metrics.geometry(1).position;
+
+        // Slowly drag app.0 across the midpoint toward folder at slot 1 over 0.45s:
+        // folder must stay at slot 1 and catch app.0 inside its forgiving radius!
+        assert!(engine.handle_mouse_down(b0, vp, &settings));
+        for step_i in 1..=54 {
+            let t = f64::from(step_i) / 54.0;
+            let pos = Point2::new(b0.x + (b1.x - b0.x) * t, b0.y);
+            engine.handle_drag_move(pos, b0, vp, &settings);
+            engine.step(1.0 / 120.0, vp, &settings);
+            assert_eq!(engine.items[1].id(), fid, "folder must not swap away");
+        }
+        assert_eq!(engine.merge_target_id.as_deref(), Some(fid.as_str()));
+        engine.handle_release(b1, false, vp, &settings);
+        assert_eq!(engine.find_folder(&fid).expect("folder").apps.len(), 2);
+
+        // In Edit Mode, zoomed page-card coordinates must align so dropping into the folder works identically
+        engine.snap_edit_mode_steady(true, vp, &settings);
+        let chrome = EditChromeMetrics::new(vp, &metrics);
+        let (slot0_edit, _) = engine.current_page_slot_transform(0, &metrics, &chrome);
+        let (slot1_edit, _) = engine.current_page_slot_transform(1, &metrics, &chrome);
+        // Folder is now at slot 0 after app.0 merged into it; drag app at slot 1 into it
+        assert_eq!(engine.items[0].id(), fid);
+        assert!(engine.handle_mouse_down(slot1_edit, vp, &settings));
+        engine.handle_drag_move(slot0_edit, slot1_edit, vp, &settings);
+        assert_eq!(engine.merge_target_id.as_deref(), Some(fid.as_str()));
+        engine.handle_release(slot0_edit, false, vp, &settings);
+        assert_eq!(engine.find_folder(&fid).expect("folder").apps.len(), 3);
+    }
+
+    #[test]
+    fn quick_drag_onto_plain_app_reorders_and_gap_past_folder_reorders() {
+        let settings = VitaSettings::default();
+        let vp = Size2::new(1440.0, 900.0);
+        let mut engine = VitaPhysicsEngine::new();
+        engine.set_apps(sample_apps(8));
+        engine.snap_to_steady_state(0, vp, &settings);
+
+        let metrics = VitaGridMetrics::new(vp, &settings);
+        let b0 = metrics.geometry(0).position;
+        let b1 = metrics.geometry(1).position;
+        let b2 = metrics.geometry(2).position;
+
+        // Quick drag & release onto another plain app (< 0.24s) reorders cleanly instead of creating a folder
+        assert!(engine.handle_mouse_down(b0, vp, &settings));
+        engine.handle_drag_move(b1, b0, vp, &settings);
+        engine.step(1.0 / 60.0, vp, &settings);
+        assert!(engine.merge_target_id.is_none());
+        engine.handle_release(b1, false, vp, &settings);
+        assert_eq!(engine.items.len(), 8);
+        assert_eq!(engine.items[1].id(), "app.0");
+
+        // Parking in the gap beside/past a folder (outside capture radius) reorders past it cleanly
+        let fid = engine
+            .create_folder_from_app("app.0", false, vp, &settings)
+            .expect("folder at slot 1");
+        engine.snap_to_steady_state(0, vp, &settings);
+        let start = metrics.geometry(0).position;
+        let gap_after_folder = Point2::new(f64::midpoint(b1.x, b2.x), b1.y);
+        assert!(engine.handle_mouse_down(start, vp, &settings));
+        engine.handle_drag_move(gap_after_folder, start, vp, &settings);
+        for _ in 0..60 {
+            engine.step(1.0 / 120.0, vp, &settings);
+        }
+        engine.handle_release(gap_after_folder, false, vp, &settings);
+        assert_eq!(engine.find_folder(&fid).expect("folder").apps.len(), 1);
+        assert_eq!(engine.items[0].id(), fid);
+        assert_eq!(engine.items[1].id(), "app.1");
+    }
+
+    #[test]
+    fn context_menu_move_to_folder_moves_home_and_folder_apps() {
+        let settings = VitaSettings::default();
+        let vp = Size2::new(1440.0, 900.0);
+        let mut engine = VitaPhysicsEngine::new();
+        engine.set_apps(sample_apps(6));
+        engine.snap_to_steady_state(0, vp, &settings);
+
+        let f1 = engine
+            .create_folder_from_app("app.0", false, vp, &settings)
+            .expect("folder 1");
+        let f2 = engine
+            .create_folder_from_app("app.1", false, vp, &settings)
+            .expect("folder 2");
+
+        // Open menu for home app -> MoveToFolderMenu -> pick f1
+        engine.open_context_menu_for_target("app.2", None, Point2::new(200.0, 200.0));
+        let menu = engine.context_menu.clone().expect("root menu");
+        assert!(menu.actions.contains(&ContextMenuAction::MoveToFolderMenu));
+        engine.execute_context_menu_action(menu, ContextMenuAction::MoveToFolderMenu, vp, &settings);
+        let sub = engine.context_menu.clone().expect("folder picker menu");
+        let pick_f1 = sub
+            .actions
+            .iter()
+            .find(|a| matches!(a, ContextMenuAction::MoveToFolder { folder_id, .. } if folder_id == &f1))
+            .cloned()
+            .expect("f1 entry");
+        engine.execute_context_menu_action(sub, pick_f1, vp, &settings);
+        assert_eq!(engine.find_folder(&f1).expect("f1").apps.len(), 2);
+
+        // Move app.2 directly from f1 -> f2 via menu
+        engine.open_context_menu_for_target("app.2", Some(f1.clone()), Point2::new(200.0, 200.0));
+        let in_f1_menu = engine.context_menu.clone().expect("in-folder menu");
+        engine.execute_context_menu_action(
+            in_f1_menu,
+            ContextMenuAction::MoveToFolderMenu,
+            vp,
+            &settings,
+        );
+        let sub2 = engine.context_menu.clone().expect("folder picker 2");
+        assert!(
+            !sub2
+                .actions
+                .iter()
+                .any(|a| matches!(a, ContextMenuAction::MoveToFolder { folder_id, .. } if folder_id == &f1))
+        );
+        let pick_f2 = sub2
+            .actions
+            .iter()
+            .find(|a| matches!(a, ContextMenuAction::MoveToFolder { folder_id, .. } if folder_id == &f2))
+            .cloned()
+            .expect("f2 entry");
+        engine.execute_context_menu_action(sub2, pick_f2, vp, &settings);
+        assert_eq!(engine.find_folder(&f1).expect("f1").apps.len(), 1);
+        assert_eq!(engine.find_folder(&f2).expect("f2").apps.len(), 2);
     }
 
     #[test]
