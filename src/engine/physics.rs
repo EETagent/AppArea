@@ -36,6 +36,7 @@ pub enum SoundCue {
 pub enum EngineEvent {
     LayoutChanged(LayoutState),
     LaunchApp(AppEntry),
+    HideApp { id: String, name: String },
     FocusLaunchedApp,
     CancelLaunchWait,
     DismissComplete { via_launch: bool },
@@ -328,6 +329,20 @@ impl VitaPhysicsEngine {
             || self.launch_state.is_some()
             || self.is_editing_folder_title()
             || self.search.is_visible()
+    }
+
+    /// Apply the current blocklist even when a scan started before an app was hidden.
+    pub fn apply_library(&mut self, mut items: Vec<GridItem>, settings: &VitaSettings) {
+        let visible = |app: &AppEntry| !settings.hidden_apps.contains_key(&app.id);
+        items.retain_mut(|item| match item {
+            GridItem::App(app) => visible(app),
+            GridItem::Folder(folder) => {
+                folder.apps.retain(visible);
+                !folder.apps.is_empty()
+            }
+        });
+        self.pending_rescan = None;
+        self.queue_or_apply_grid_items(items);
     }
 
     /// Commits a reconciled folder-aware grid immediately if idle, or defers until drag/launch/rename completes.
@@ -1330,33 +1345,27 @@ impl VitaPhysicsEngine {
         in_folder_id: Option<String>,
         anchor_badge: Point2,
     ) {
-        let has_move_targets = !self
-            .accepting_folders_excluding(in_folder_id.as_deref())
-            .is_empty();
-        let actions = if in_folder_id.is_some() {
-            let mut list = vec![ContextMenuAction::RemoveFromFolder];
-            if has_move_targets {
-                list.push(ContextMenuAction::MoveToFolderMenu);
-            }
-            list.push(ContextMenuAction::LaunchApp);
-            list
-        } else if self
-            .items
-            .iter()
-            .any(|it| it.as_folder().is_some_and(|f| f.id == target_id))
-        {
+        let actions = if self.find_folder(target_id).is_some() {
             vec![
                 ContextMenuAction::OpenFolder,
                 ContextMenuAction::RenameFolder,
                 ContextMenuAction::DeleteFolder,
             ]
         } else {
-            let mut list = Vec::with_capacity(3);
-            if has_move_targets {
+            let mut list = Vec::with_capacity(4);
+            if in_folder_id.is_some() {
+                list.push(ContextMenuAction::RemoveFromFolder);
+            }
+            if !self
+                .accepting_folders_excluding(in_folder_id.as_deref())
+                .is_empty()
+            {
                 list.push(ContextMenuAction::MoveToFolderMenu);
             }
-            list.push(ContextMenuAction::CreateFolder);
-            list.push(ContextMenuAction::LaunchApp);
+            if in_folder_id.is_none() {
+                list.push(ContextMenuAction::CreateFolder);
+            }
+            list.extend([ContextMenuAction::LaunchApp, ContextMenuAction::HideApp]);
             list
         };
 
@@ -1435,6 +1444,14 @@ impl VitaPhysicsEngine {
                         viewport,
                         settings,
                     );
+                }
+            }
+            ContextMenuAction::HideApp => {
+                if let Some(app) = self.find_app_anywhere(&menu.target_id) {
+                    self.events.push(EngineEvent::HideApp {
+                        id: menu.target_id,
+                        name: app.name.clone(),
+                    });
                 }
             }
             ContextMenuAction::LaunchApp => {
@@ -3662,6 +3679,38 @@ mod tests {
         assert_eq!(engine.find_folder(&fid).expect("folder").apps.len(), 1);
         assert_eq!(engine.items[0].id(), fid);
         assert_eq!(engine.items[1].id(), "app.1");
+    }
+
+    #[test]
+    fn hidden_apps_stay_out_of_home_and_folders_until_restored() {
+        let mut settings = VitaSettings::default();
+        let vp = Size2::new(1440.0, 900.0);
+        let mut engine = VitaPhysicsEngine::new();
+        engine.set_apps(sample_apps(3));
+        let folder = engine
+            .create_folder_from_app("app.0", false, vp, &settings)
+            .unwrap();
+        let scanned = engine.items.clone();
+        for (id, parent) in [("app.0", Some(folder.clone())), ("app.1", None)] {
+            engine.open_context_menu_for_target(id, parent, Point2::new(200.0, 200.0));
+            let menu = engine.context_menu.take().unwrap();
+            assert!(menu.actions.contains(&ContextMenuAction::HideApp));
+            engine.execute_context_menu_action(menu, ContextMenuAction::HideApp, vp, &settings);
+            for event in engine.drain_events() {
+                if let EngineEvent::HideApp { id, name } = event {
+                    settings.hidden_apps.insert(id, name);
+                }
+            }
+        }
+        let saved = serde_json::to_string(&settings).unwrap();
+        settings = serde_json::from_str(&saved).unwrap();
+        engine.apply_library(scanned.clone(), &settings);
+        assert_eq!(engine.items.len(), 1);
+        assert_eq!(engine.items[0].id(), "app.2");
+        settings.hidden_apps.remove("app.0");
+        engine.apply_library(scanned, &settings);
+        assert_eq!(engine.find_folder(&folder).unwrap().apps[0].id, "app.0");
+        assert!(engine.find_app_anywhere("app.1").is_none());
     }
 
     #[test]

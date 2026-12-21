@@ -284,7 +284,7 @@ impl AppAreaApp {
             && let Some(cached_apps) = load_apps_cache(&paths.apps_cache_path())
         {
             let reconciled = reconcile_grid_layout(&layout_state, cached_apps);
-            physics.set_grid_items(reconciled);
+            physics.apply_library(reconciled, &settings);
         }
 
         let cached_auto_backdrop = settings.auto_backdrop_fill;
@@ -827,6 +827,15 @@ impl AppAreaApp {
                         .io_tx
                         .try_send(IoJob::SaveLayout(self.layout_state.clone()));
                 }
+                EngineEvent::HideApp { id, name } => {
+                    self.settings.hidden_apps.insert(id, name);
+                    self.settings_save_deadline = Some(Instant::now());
+                    self.physics
+                        .apply_library(self.physics.items.clone(), &self.settings);
+                    if let Some(sw) = &self.settings_win {
+                        sw.window.request_redraw();
+                    }
+                }
                 EngineEvent::LaunchApp(app) => {
                     self.audio.on_board_fading_out();
                     if let Some(prev_cancel) = self.active_launch_cancel.take() {
@@ -999,7 +1008,7 @@ impl ApplicationHandler<UserEvent> for AppAreaApp {
 
             UserEvent::AppsScanned(reconciled) => {
                 info!("Scanned & reconciled {} grid items", reconciled.len());
-                self.physics.queue_or_apply_grid_items(reconciled);
+                self.physics.apply_library(reconciled, &self.settings);
                 self.trigger_icon_prewarm();
                 self.request_launcher_redraw();
             }

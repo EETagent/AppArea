@@ -2764,6 +2764,30 @@ mod tests {
     }
 
     #[test]
+    fn restoring_a_hidden_app_requests_a_rescan() {
+        let mut settings = VitaSettings::default();
+        settings
+            .hidden_apps
+            .insert("helper".into(), "Updater".into());
+        let themes = ThemeRegistry::default();
+        let mut view = SettingsView::new(SettingsPage::LanguageAndSystem);
+        let size = [820.0, 1400.0];
+        view.build(&mut settings, &themes, size, 1.0, true);
+        let row = view
+            .texts
+            .iter()
+            .find(|t| t.key.text == "Updater")
+            .unwrap()
+            .rect_pt;
+        let point = Some([300.0, row.y + row.h * 0.5]);
+        view.input.pressed_pos = point;
+        view.input.click_pos = point;
+        let out = view.build(&mut settings, &themes, size, 1.0, true);
+        assert_eq!(out.commands, [SettingsCommand::RescanApps]);
+        assert!(settings.hidden_apps.is_empty());
+    }
+
+    #[test]
     fn clicking_picker_row_keeps_drawer_open_without_auto_selecting() {
         let themes = ThemeRegistry::default();
         let width_pt = 820.0_f32;

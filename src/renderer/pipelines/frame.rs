@@ -726,6 +726,7 @@ impl LauncherRenderer {
                 ContextMenuAction::RenameFolder => l10n.action_rename_folder(),
                 ContextMenuAction::DeleteFolder => l10n.action_delete_folder(),
                 ContextMenuAction::RemoveFromFolder => l10n.action_remove_from_folder(),
+                ContextMenuAction::HideApp => l10n.action_hide_app(),
                 ContextMenuAction::LaunchApp => l10n.action_launch_app(),
             };
             let text_top_pts = row_y + (row_h - menu_font_pts * 1.24) * 0.5;

@@ -653,6 +653,28 @@ impl<'a, 'frame> PageRows<'a, 'frame> {
         if self.action(l10n.menu_quit()) {
             commands.push(SettingsCommand::Quit);
         }
+
+        self.heading(l10n.section_hidden_apps());
+        if s.hidden_apps.is_empty() {
+            self.heading(l10n.no_hidden_apps());
+        }
+        let mut hidden: Vec<_> = s.hidden_apps.iter().collect();
+        hidden.sort_by_cached_key(|(_, name)| name.to_lowercase());
+        for (id, name) in hidden {
+            if self.row(
+                RowIconKind::Grid,
+                name,
+                Some(l10n.restore_app()),
+                None,
+                false,
+                false,
+            ) {
+                let id = id.clone();
+                s.hidden_apps.remove(&id);
+                commands.push(SettingsCommand::RescanApps);
+                break;
+            }
+        }
     }
 
     pub(super) fn developer(&mut self, s: &mut VitaSettings, l10n: L10n, category: DevCategory) {

@@ -110,6 +110,10 @@ impl L10n {
         action_rename_folder: "Přejmenovat složku", "Rename Folder";
         action_delete_folder: "Odstranit složku", "Delete Folder";
         action_remove_from_folder: "Odebrat ze složky", "Remove from Folder";
+        action_hide_app: "Skrýt aplikaci", "Hide App";
+        section_hidden_apps: "Skryté aplikace", "Hidden Apps";
+        restore_app: "Obnovit", "Restore";
+        no_hidden_apps: "Žádné skryté aplikace", "No hidden apps";
         action_launch_app: "Otevřít aplikaci", "Launch App";
 
         // Settings pages

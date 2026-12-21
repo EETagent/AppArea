@@ -19,6 +19,7 @@ pub enum ContextMenuAction {
     DeleteFolder,
     RemoveFromFolder,
     LaunchApp,
+    HideApp,
 }
 
 #[derive(Debug, Clone, PartialEq)]

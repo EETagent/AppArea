@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -206,6 +207,8 @@ pub struct VitaSettings {
     pub show_menu_bar_icon: bool,
     pub colorful_menu_bar_icon: bool,
     pub show_dock_icon: bool,
+    /// Stable app ID to last known display name.
+    pub hidden_apps: BTreeMap<String, String>,
 
     // Quick Fuzzy Search (documented non-1:1 LiveArea extension)
     pub fuzzy_search_enabled: bool,
@@ -308,6 +311,7 @@ impl Default for VitaSettings {
             colorful_menu_bar_icon: false,
             show_dock_icon: true,
 
+            hidden_apps: BTreeMap::new(),
             fuzzy_search_enabled: true,
             search_include_folders: true,
             search_match_folder_names: true,
@@ -667,13 +671,12 @@ impl VitaSettings {
     }
 
     pub fn reset_all(&mut self, preserve_developer_mode: bool) {
-        let lang = self.language;
-        let dev = self.developer_mode_enabled;
-        *self = Self::default();
-        self.language = lang;
-        if preserve_developer_mode {
-            self.developer_mode_enabled = dev;
-        }
+        *self = Self {
+            language: self.language,
+            developer_mode_enabled: preserve_developer_mode && self.developer_mode_enabled,
+            hidden_apps: std::mem::take(&mut self.hidden_apps),
+            ..Self::default()
+        };
     }
 
     pub fn reset_developer_parameters(&mut self) {
@@ -683,6 +686,7 @@ impl VitaSettings {
             show_menu_bar_icon: self.show_menu_bar_icon,
             colorful_menu_bar_icon: self.colorful_menu_bar_icon,
             show_dock_icon: self.show_dock_icon,
+            hidden_apps: std::mem::take(&mut self.hidden_apps),
             fuzzy_search_enabled: self.fuzzy_search_enabled,
             search_include_folders: self.search_include_folders,
             search_match_folder_names: self.search_match_folder_names,
