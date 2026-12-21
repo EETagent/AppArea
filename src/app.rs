@@ -1,12 +1,13 @@
 use std::collections::{HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Sender, bounded};
+use crossbeam_channel::{Sender, after, bounded, never, select_biased};
 use rayon::prelude::*;
-use tracing::{error, info, warn};
+use tracing::{error, warn};
 use wgpu::{
     CurrentSurfaceTexture, Instance, InstanceDescriptor, Surface, SurfaceConfiguration,
     TextureViewDescriptor,
@@ -36,7 +37,7 @@ use crate::input::gesture::{
     GesturePhase, InputRouter, NavKey, PointerButton, RawInputEvent, ScrollPhase,
 };
 use crate::platform::{
-    DockAction, DockController, IpcCommand, IpcServerGuard, LaunchedAppHandle, NativeTouchCallback,
+    AppWatcher, DockAction, DockController, IpcCommand, IpcServerGuard, LaunchedAppHandle, NativeTouchCallback,
     NativeWindowAttachment, PlatformBackend, configure_event_loop_builder, create_backend,
     start_ipc_listener,
 };
@@ -73,7 +74,7 @@ pub enum UserEvent {
     AppDidHide,
     Quit,
     ThemesLoaded(ThemeRegistry),
-    AppsScanned(Vec<GridItem>),
+    AppsScanned(Vec<AppEntry>),
     IconsDecoded {
         generation: u64,
         is_page0: bool,
@@ -97,9 +98,9 @@ enum IoJob {
         bytes: Vec<u8>,
     },
     OpenDirectory(PathBuf),
-    ScanApps {
-        saved_layout: LayoutState,
-    },
+    ScanApps,
+    WatchAppFolders(bool),
+    AppFoldersChanged,
     PrewarmIcons {
         apps: Vec<AppEntry>,
         priority_count: usize,
@@ -132,6 +133,7 @@ pub struct AppAreaApp {
 
     settings: VitaSettings,
     layout_state: LayoutState,
+    pending_apps: Option<Vec<AppEntry>>,
     themes: ThemeRegistry,
     physics: VitaPhysicsEngine,
     input_router: InputRouter,
@@ -288,8 +290,11 @@ impl AppAreaApp {
         }
 
         let cached_auto_backdrop = settings.auto_backdrop_fill;
-        let saved_layout = layout_state.clone();
-        let _ = io_tx.try_send(IoJob::ScanApps { saved_layout });
+        let _ = io_tx.try_send(if settings.watch_app_folders {
+            IoJob::WatchAppFolders(true)
+        } else {
+            IoJob::ScanApps
+        });
 
         Self {
             options,
@@ -298,6 +303,7 @@ impl AppAreaApp {
             proxy,
             settings,
             layout_state,
+            pending_apps: None,
             themes: ThemeRegistry::default(),
             physics,
             input_router: InputRouter::new(),
@@ -799,9 +805,7 @@ impl AppAreaApp {
                     self.open_settings_window(event_loop, floating);
                 }
                 crate::input::gesture::RouterAction::RequestRescan => {
-                    let _ = self.io_tx.try_send(IoJob::ScanApps {
-                        saved_layout: self.layout_state.clone(),
-                    });
+                    let _ = self.io_tx.try_send(IoJob::ScanApps);
                 }
                 crate::input::gesture::RouterAction::RequestQuit => {
                     self.flush_debounced_settings(true);
@@ -886,9 +890,7 @@ impl AppAreaApp {
         for cmd in cmds {
             match cmd {
                 SettingsCommand::RescanApps => {
-                    let _ = self.io_tx.try_send(IoJob::ScanApps {
-                        saved_layout: self.layout_state.clone(),
-                    });
+                    let _ = self.io_tx.try_send(IoJob::ScanApps);
                 }
                 SettingsCommand::SortAppsAz => {
                     let mut sorted = self.physics.items.clone();
@@ -909,9 +911,7 @@ impl AppAreaApp {
                     let _ = self
                         .io_tx
                         .try_send(IoJob::SaveLayout(self.layout_state.clone()));
-                    let _ = self.io_tx.try_send(IoJob::ScanApps {
-                        saved_layout: LayoutState::default(),
-                    });
+                    let _ = self.io_tx.try_send(IoJob::ScanApps);
                 }
                 SettingsCommand::OpenAudioFolder => {
                     let _ = self
@@ -976,9 +976,7 @@ impl ApplicationHandler<UserEvent> for AppAreaApp {
             UserEvent::ToggleLauncher => self.toggle_launcher(event_loop),
             UserEvent::OpenSettings { floating } => self.open_settings_window(event_loop, floating),
             UserEvent::RescanApps => {
-                let _ = self.io_tx.try_send(IoJob::ScanApps {
-                    saved_layout: self.layout_state.clone(),
-                });
+                let _ = self.io_tx.try_send(IoJob::ScanApps);
             }
             UserEvent::SortAppsAz => {
                 self.handle_settings_commands(event_loop, vec![SettingsCommand::SortAppsAz]);
@@ -1006,12 +1004,7 @@ impl ApplicationHandler<UserEvent> for AppAreaApp {
                 self.request_launcher_redraw();
             }
 
-            UserEvent::AppsScanned(reconciled) => {
-                info!("Scanned & reconciled {} grid items", reconciled.len());
-                self.physics.apply_library(reconciled, &self.settings);
-                self.trigger_icon_prewarm();
-                self.request_launcher_redraw();
-            }
+            UserEvent::AppsScanned(apps) => self.pending_apps = Some(apps),
 
             UserEvent::IconsDecoded {
                 generation,
@@ -1089,8 +1082,12 @@ impl ApplicationHandler<UserEvent> for AppAreaApp {
                     let (Some(gpu), Some(sw)) = (&self.gpu, &mut self.settings_win) else {
                         return;
                     };
+                    let watching = self.settings.watch_app_folders;
                     let (settings_changed, cmds) = sw.render(gpu, &mut self.settings, &self.themes);
                     if settings_changed {
+                        if watching != self.settings.watch_app_folders {
+                            let _ = self.io_tx.try_send(IoJob::WatchAppFolders(self.settings.watch_app_folders));
+                        }
                         let l10n = L10n::new(self.settings.language);
                         self.settings_save_deadline = Some(Instant::now() + SETTINGS_SAVE_DEBOUNCE);
                         self.audio.update_config(AudioConfig::from(&self.settings));
@@ -1417,6 +1414,14 @@ impl ApplicationHandler<UserEvent> for AppAreaApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Reconcile against the latest layout, including edits made during the scan.
+        if self.pending_apps.is_some() && !self.physics.is_busy_for_rescan()
+            && let Some(apps) = self.pending_apps.take()
+        {
+            let items = reconcile_grid_layout(&self.layout_state, apps);
+            self.physics.apply_library(items, &self.settings);
+            self.trigger_icon_prewarm();
+        }
         self.flush_debounced_settings(false);
         self.request_launcher_redraw();
         self.update_control_flow(event_loop);
@@ -1659,7 +1664,27 @@ fn spawn_io_worker(
             let themes = ThemeRegistry::load_with_custom_dir(Some(&paths.custom_themes_dir()));
             let _ = proxy.send_event(UserEvent::ThemesLoaded(themes));
             let icon_cache = IconPackCache::open(&paths.cache_dir);
-            while let Ok(job) = rx.recv() {
+            let mut watcher: Option<AppWatcher> = None;
+            let disabled = never();
+            let mut debounce = never();
+            let mut last_scan = None;
+            loop {
+                let changes = watcher.as_ref().map_or(&disabled, |w| &w.changes);
+                let job = select_biased! {
+                    recv(rx) -> job => match job {
+                        Ok(job) => job,
+                        Err(_) => break,
+                    },
+                    recv(changes) -> signal => {
+                        if signal.is_ok() {
+                            debounce = after(Duration::from_millis(750));
+                        } else {
+                            watcher = None;
+                        }
+                        continue;
+                    },
+                    recv(debounce) -> _ => IoJob::AppFoldersChanged,
+                };
                 match job {
                     IoJob::SaveSettings(settings) => {
                         let _ = settings.save_atomic(&paths.settings_path());
@@ -1673,11 +1698,29 @@ fn spawn_io_worker(
                     IoJob::OpenDirectory(dir) => {
                         backend.open_directory_in_file_manager(&dir);
                     }
-                    IoJob::ScanApps { saved_layout } => {
+                    IoJob::WatchAppFolders(false) => {
+                        watcher = None;
+                        debounce = never();
+                    }
+                    IoJob::ScanApps | IoJob::WatchAppFolders(true) | IoJob::AppFoldersChanged => {
+                        debounce = never();
+                        if matches!(job, IoJob::WatchAppFolders(true)) {
+                            watcher = AppWatcher::start(backend.application_dirs());
+                        } else if let Some(watcher) = &mut watcher {
+                            watcher.refresh(&backend.application_dirs());
+                        }
                         let scanned = backend.scan_applications();
+                        // Directory notifications can include unrelated changes. Avoid cache
+                        // writes, UI wakeups and icon decoding when the library is unchanged.
+                        let mut hash = DefaultHasher::new();
+                        scanned.hash(&mut hash);
+                        let fingerprint = hash.finish();
+                        let unchanged = last_scan.replace(fingerprint) == Some(fingerprint);
+                        if unchanged && !matches!(job, IoJob::ScanApps) {
+                            continue;
+                        }
                         let _ = save_apps_cache(&paths.apps_cache_path(), &scanned);
-                        let reconciled = reconcile_grid_layout(&saved_layout, scanned);
-                        let _ = proxy.send_event(UserEvent::AppsScanned(reconciled));
+                        let _ = proxy.send_event(UserEvent::AppsScanned(scanned));
                     }
                     IoJob::PrewarmIcons {
                         apps,

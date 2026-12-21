@@ -29,7 +29,7 @@ pub enum ConfigError {
 }
 
 /// Platform-independent desktop application descriptor shared across engine, cache, and UI.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AppEntry {
     /// Stable platform identifier (macOS bundle ID, Linux `.desktop` ID, Windows AUMID/path hash).
     pub id: String,

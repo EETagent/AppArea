@@ -31,25 +31,6 @@ impl LinuxBackend {
         Self
     }
 
-    fn application_dirs() -> Vec<PathBuf> {
-        let mut dirs = Vec::new();
-        if let Ok(home) = std::env::var("HOME") {
-            let home = PathBuf::from(home);
-            dirs.push(home.join(".local/share/applications"));
-            dirs.push(home.join(".local/share/flatpak/exports/share/applications"));
-        }
-
-        let xdg = std::env::var("XDG_DATA_DIRS")
-            .unwrap_or_else(|_| "/usr/local/share:/usr/share".to_owned());
-        for root in xdg.split(':').filter(|s| !s.is_empty()) {
-            dirs.push(PathBuf::from(root).join("applications"));
-        }
-
-        dirs.push(PathBuf::from("/var/lib/flatpak/exports/share/applications"));
-        dirs.push(PathBuf::from("/var/lib/snapd/desktop/applications"));
-        dirs
-    }
-
     /// Strips `.desktop` Exec field codes (`%u`, `%U`, `%f`, `%F`, `%i`, `%c`, `%k`, etc.).
     fn parse_exec_command(raw_exec: &str) -> Option<(String, Vec<String>)> {
         let mut parts = Vec::new();
@@ -260,6 +241,30 @@ impl LinuxBackend {
 }
 
 impl PlatformBackend for LinuxBackend {
+    fn application_dirs(&self) -> Vec<PathBuf> {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let mut dirs = Vec::new();
+        if let Some(data) = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| home.as_ref().map(|h| h.join(".local/share")))
+        {
+            dirs.push(data.join("applications"));
+        }
+        if let Some(home) = home {
+            dirs.push(home.join(".local/share/flatpak/exports/share/applications"));
+        }
+        let xdg = std::env::var_os("XDG_DATA_DIRS")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+        for root in std::env::split_paths(&xdg).filter(|path| path.is_absolute()) {
+            dirs.push(root.join("applications"));
+        }
+        dirs.push(PathBuf::from("/var/lib/flatpak/exports/share/applications"));
+        dirs.push(PathBuf::from("/var/lib/snapd/desktop/applications"));
+        dirs
+    }
+
     fn scan_applications(&self) -> Vec<AppEntry> {
         let locales: Vec<String> = std::env::var("LANG")
             .ok()
@@ -271,7 +276,7 @@ impl PlatformBackend for LinuxBackend {
         let mut seen_ids = HashSet::new();
         let mut apps = Vec::new();
 
-        for dir in Self::application_dirs() {
+        for dir in self.application_dirs() {
             let Ok(entries) = fs::read_dir(&dir) else {
                 continue;
             };

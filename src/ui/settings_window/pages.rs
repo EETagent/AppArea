@@ -635,6 +635,11 @@ impl<'a, 'frame> PageRows<'a, 'frame> {
             }
         }
         self.heading(l10n.section_app_library());
+        self.checkbox(
+            RowIconKind::Grid,
+            l10n.watch_app_folders(),
+            &mut s.watch_app_folders,
+        );
         for (label, command) in [
             (l10n.menu_rescan_apps(), SettingsCommand::RescanApps),
             (l10n.menu_sort_az(), SettingsCommand::SortAppsAz),

@@ -207,6 +207,7 @@ pub struct VitaSettings {
     pub show_menu_bar_icon: bool,
     pub colorful_menu_bar_icon: bool,
     pub show_dock_icon: bool,
+    pub watch_app_folders: bool,
     /// Stable app ID to last known display name.
     pub hidden_apps: BTreeMap<String, String>,
 
@@ -310,6 +311,7 @@ impl Default for VitaSettings {
             show_menu_bar_icon: true,
             colorful_menu_bar_icon: false,
             show_dock_icon: true,
+            watch_app_folders: true,
 
             hidden_apps: BTreeMap::new(),
             fuzzy_search_enabled: true,
@@ -686,6 +688,7 @@ impl VitaSettings {
             show_menu_bar_icon: self.show_menu_bar_icon,
             colorful_menu_bar_icon: self.colorful_menu_bar_icon,
             show_dock_icon: self.show_dock_icon,
+            watch_app_folders: self.watch_app_folders,
             hidden_apps: std::mem::take(&mut self.hidden_apps),
             fuzzy_search_enabled: self.fuzzy_search_enabled,
             search_include_folders: self.search_include_folders,
@@ -737,6 +740,7 @@ mod tests {
         let mut s = VitaSettings::default();
         s.wave_theme_id = "sakura_pink".to_owned();
         s.open_spins = 4;
+        s.watch_app_folders = false;
         s.save_atomic(&path).expect("save");
         let loaded = VitaSettings::load_or_default(&path);
         assert_eq!(loaded, s);

@@ -1,4 +1,7 @@
 pub mod mock;
+mod watcher;
+
+pub(crate) use watcher::AppWatcher;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -13,7 +16,7 @@ pub mod linux;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -145,6 +148,11 @@ impl NativeWindowAttachment {
 
 /// Strict platform abstraction isolating all OS-specific APIs inside `src/platform/`.
 pub trait PlatformBackend: Send + Sync {
+    /// Directories monitored for installs and removals. Mock backends watch nothing.
+    fn application_dirs(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
     /// Scans installed desktop applications (executed strictly on background threads).
     fn scan_applications(&self) -> Vec<AppEntry>;
 

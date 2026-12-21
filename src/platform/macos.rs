@@ -303,53 +303,46 @@ impl MacOsBackend {
     }
 }
 
+fn is_app_bundle(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+}
+
 impl PlatformBackend for MacOsBackend {
+    fn application_dirs(&self) -> Vec<PathBuf> {
+        let mut roots = vec![PathBuf::from("/Applications")];
+        // Some vendors install apps one level down. Never descend into bundles.
+        if let Ok(entries) = fs::read_dir("/Applications") {
+            roots.extend(entries.flatten().map(|e| e.path()).filter(|path| {
+                !is_app_bundle(path) && path.is_dir()
+            }));
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            roots.push(PathBuf::from(home).join("Applications"));
+        }
+        roots
+    }
+
     fn scan_applications(&self) -> Vec<AppEntry> {
-        let mut roots = vec![
-            PathBuf::from("/Applications"),
+        let mut roots = self.application_dirs();
+        roots.extend([
             PathBuf::from("/System/Applications"),
             PathBuf::from("/System/Applications/Utilities"),
             PathBuf::from("/System/Volumes/Preboot/Cryptexes/App/System/Applications"),
-        ];
-        if let Ok(home) = std::env::var("HOME") {
-            roots.push(PathBuf::from(home).join("Applications"));
-        }
+        ]);
 
         let mut seen_ids = HashSet::new();
         let mut results = Vec::new();
-
         for root in roots {
-            let Ok(entries) = fs::read_dir(&root) else {
+            let Ok(entries) = fs::read_dir(root) else {
                 continue;
             };
-            for item in entries.filter_map(Result::ok) {
+            for item in entries.flatten() {
                 let path = item.path();
-                if path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+                if is_app_bundle(&path)
+                    && let Some(app) = Self::make_app_entry(&path)
+                    && seen_ids.insert(app.id.clone())
                 {
-                    if let Some(app) = Self::make_app_entry(&path)
-                        && seen_ids.insert(app.id.clone())
-                    {
-                        results.push(app);
-                    }
-                } else if root == Path::new("/Applications")
-                    && path.is_dir()
-                    && let Ok(sub_entries) = fs::read_dir(&path)
-                {
-                    for sub in sub_entries.filter_map(Result::ok) {
-                        let sub_path = sub.path();
-                        if sub_path
-                            .extension()
-                            .and_then(|e| e.to_str())
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
-                            && let Some(app) = Self::make_app_entry(&sub_path)
-                            && seen_ids.insert(app.id.clone())
-                        {
-                            results.push(app);
-                        }
-                    }
+                    results.push(app);
                 }
             }
         }

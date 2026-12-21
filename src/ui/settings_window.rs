@@ -2764,6 +2764,25 @@ mod tests {
     }
 
     #[test]
+    fn app_library_toggles_automatic_refresh() {
+        let mut settings: VitaSettings = serde_json::from_str("{}").unwrap();
+        assert!(settings.watch_app_folders);
+        let themes = ThemeRegistry::default();
+        let mut view = SettingsView::new(SettingsPage::LanguageAndSystem);
+        let size = [820.0, 1000.0];
+        view.build(&mut settings, &themes, size, 1.0, true);
+        let label = L10n::new(settings.language).watch_app_folders();
+        let row = view.texts.iter().find(|t| t.key.text == label).unwrap().rect_pt;
+        let point = Some([300.0, row.y + row.h * 0.5]);
+        view.input.pressed_pos = point;
+        view.input.click_pos = point;
+        view.build(&mut settings, &themes, size, 1.0, true);
+        assert!(!settings.watch_app_folders);
+        settings.reset_developer_parameters();
+        assert!(!settings.watch_app_folders);
+    }
+
+    #[test]
     fn restoring_a_hidden_app_requests_a_rescan() {
         let mut settings = VitaSettings::default();
         settings

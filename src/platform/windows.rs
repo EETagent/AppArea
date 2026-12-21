@@ -160,20 +160,6 @@ impl WindowsBackend {
         out
     }
 
-    fn scan_start_menu_shortcuts(seen: &mut HashSet<String>, out: &mut Vec<AppEntry>) {
-        let mut dirs = Vec::new();
-        if let Ok(program_data) = std::env::var("PROGRAMDATA") {
-            dirs.push(PathBuf::from(program_data).join(r"Microsoft\Windows\Start Menu\Programs"));
-        }
-        if let Ok(appdata) = std::env::var("APPDATA") {
-            dirs.push(PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs"));
-        }
-
-        for root in dirs {
-            collect_lnk_recursive(&root, seen, out);
-        }
-    }
-
     fn extract_shell_icon_rgba8(parsing_name: &str) -> Option<Vec<u8>> {
         // SAFETY: Apartment-threaded COM initialized per worker call and uninitialized before return.
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
@@ -324,10 +310,20 @@ fn hbitmap_to_straight_rgba8(hbmp: windows::Win32::Graphics::Gdi::HBITMAP) -> Op
 }
 
 impl PlatformBackend for WindowsBackend {
+    fn application_dirs(&self) -> Vec<PathBuf> {
+        ["PROGRAMDATA", "APPDATA"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .map(|dir| PathBuf::from(dir).join(r"Microsoft\Windows\Start Menu\Programs"))
+            .collect()
+    }
+
     fn scan_applications(&self) -> Vec<AppEntry> {
         let mut apps = Self::scan_apps_folder();
         let mut seen: HashSet<String> = apps.iter().map(|a| a.name.to_lowercase()).collect();
-        Self::scan_start_menu_shortcuts(&mut seen, &mut apps);
+        for root in self.application_dirs() {
+            collect_lnk_recursive(&root, &mut seen, &mut apps);
+        }
         apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
         apps
     }

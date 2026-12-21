@@ -159,6 +159,7 @@ impl L10n {
         search_match_folder_names: "Vyhledávat i podle názvu složky", "Match parent folder names";
         search_no_matches: "Žádné odpovídající aplikace", "No matching apps";
         section_app_library: "Knihovna aplikací", "App Library";
+        watch_app_folders: "Automaticky aktualizovat seznam aplikací", "Automatically refresh app list";
         section_developer_access: "Vývojářský režim", "Developer Mode";
 
         // Grid and pickers
