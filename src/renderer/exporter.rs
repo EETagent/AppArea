@@ -19,9 +19,9 @@ use crate::engine::folder::{ContextMenuAction, ContextMenuState, OpenFolderState
 use crate::engine::layout::{EditChromeMetrics, Point2, Size2, VitaGridMetrics};
 use crate::engine::physics::VitaPhysicsEngine;
 use crate::platform::PlatformBackend;
-use crate::renderer::RendererError;
 use crate::renderer::context::GpuContext;
 use crate::renderer::pipelines::LauncherRenderer;
+use crate::renderer::{ColorTarget, RendererError};
 
 /// Headless offscreen PNG exporter supporting hardware GPU or automatic software fallback,
 /// cleanly stripping 256-byte row alignment padding before PNG encoding.
@@ -33,15 +33,15 @@ pub struct HeadlessExporter {
 
 impl HeadlessExporter {
     pub fn new() -> Result<Self, RendererError> {
-        Self::with_format(TextureFormat::Rgba8UnormSrgb)
+        Self::with_target(TextureFormat::Rgba8UnormSrgb.into())
     }
 
-    fn with_format(format: TextureFormat) -> Result<Self, RendererError> {
+    fn with_target(target: ColorTarget) -> Result<Self, RendererError> {
         let gpu = GpuContext::new_headless(None)?;
         let renderer = LauncherRenderer::new(
             &gpu.device,
             &gpu.queue,
-            format,
+            target,
             gpu.max_texture_array_layers,
             gpu.max_anisotropy,
             gpu.pipeline_cache.as_ref(),
@@ -49,7 +49,7 @@ impl HeadlessExporter {
         Ok(Self {
             gpu,
             renderer,
-            format,
+            format: target.format,
         })
     }
 
@@ -514,25 +514,29 @@ mod tests {
     }
 
     #[test]
-    fn opaque_wave_matches_on_srgb_and_unorm_targets() {
+    fn opaque_wave_preserves_colors_on_srgb_unorm_and_display_p3() {
         let settings = VitaSettings {
-            hue_shift: 32.0,
+            hue_shift: -45.0,
             wave_saturation: 0.8,
             ..VitaSettings::default()
         };
         let themes = ThemeRegistry::default();
         let mut engine = VitaPhysicsEngine::new();
         engine.snap_to_steady_state(0, Size2::new(360.0, 240.0), &settings);
-        let render = |format| {
-            HeadlessExporter::with_format(format)
+        let render = |target| {
+            HeadlessExporter::with_target(target)
                 .unwrap()
                 .render_to_rgba(540, 360, 1.5, &engine, &settings, &themes)
                 .unwrap()
         };
-        let srgb = render(TextureFormat::Rgba8UnormSrgb);
-        let unorm = render(TextureFormat::Rgba8Unorm);
+        let format = TextureFormat::Rgba8UnormSrgb;
+        let srgb = render(format.into());
+        let unorm = render(TextureFormat::Rgba8Unorm.into());
         assert!(srgb.chunks_exact(4).all(|px| px[3] == 255));
         assert!(srgb.iter().zip(unorm).all(|(a, b)| a.abs_diff(b) <= 2));
+
+        let target = ColorTarget::TEST_P3;
+        target.assert_p3_matches(&srgb, &render(target), 1, 2);
     }
 
     #[test]

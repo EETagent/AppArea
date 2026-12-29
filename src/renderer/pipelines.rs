@@ -12,9 +12,8 @@ use wgpu::{
     PipelineLayoutDescriptor, PrimitiveState, Queue, RenderPassColorAttachment,
     RenderPassDepthStencilAttachment, RenderPassDescriptor, RenderPipeline,
     RenderPipelineDescriptor, SamplerBindingType, SamplerDescriptor, ShaderModuleDescriptor,
-    ShaderSource, ShaderStages, StoreOp, TextureDescriptor, TextureDimension, TextureFormat,
-    TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
-    VertexState,
+    ShaderSource, ShaderStages, StoreOp, TextureDescriptor, TextureDimension, TextureSampleType,
+    TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, VertexState,
 };
 
 use crate::cache::icon_pack::DecodedIcon;
@@ -22,12 +21,12 @@ use crate::config::settings::VitaSettings;
 use crate::config::themes::{ThemeRegistry, WavePalette};
 use crate::engine::layout::Size2;
 use crate::engine::physics::VitaPhysicsEngine;
-use crate::renderer::RendererError;
 use crate::renderer::context::{DEPTH_FORMAT, LAUNCHER_MSAA, MSAA_SAMPLE_COUNT, launcher_depth};
 use crate::renderer::mesh::BubbleMesh;
 use crate::renderer::mipmap::MipmapGenerator;
 use crate::renderer::text::LabelRenderer;
 use crate::renderer::texture_array::IconTextureArray;
+use crate::renderer::{ColorTarget, RendererError};
 
 // Every launcher shader shares the output transfer function.
 macro_rules! launcher_shader {
@@ -311,7 +310,7 @@ impl MsaaTargets {
 
 /// Launcher layers share one multisampled color and depth pass.
 pub struct LauncherRenderer {
-    color_format: TextureFormat,
+    pub(crate) target: ColorTarget,
     bubble_mesh: BubbleMesh,
     mipmap_gen: MipmapGenerator,
     pub icon_array: IconTextureArray,
@@ -358,16 +357,17 @@ impl LauncherRenderer {
     pub fn new(
         device: &Device,
         queue: &Queue,
-        color_format: TextureFormat,
+        target: impl Into<ColorTarget>,
         max_texture_array_layers: u32,
         max_anisotropy: u16,
         cache: Option<&PipelineCache>,
     ) -> Self {
+        let target = target.into();
         let bubble_mesh = BubbleMesh::new(device);
         let mipmap_gen = MipmapGenerator::new(device, cache);
         let icon_array =
             IconTextureArray::new(device, queue, &mipmap_gen, max_texture_array_layers);
-        let labels = LabelRenderer::new(device, queue, color_format);
+        let labels = LabelRenderer::new(device, queue, target);
 
         // Bind group layouts (explicit min_binding_size validates buffer layouts once at creation)
         let wave_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -505,7 +505,7 @@ impl LauncherRenderer {
                 Geometry::Quad | Geometry::FolderSphere => &flat_layout,
                 Geometry::Bubble | Geometry::Folder | Geometry::Burst => &coin_layout,
             };
-            make_pipeline(device, label, module, layout, geometry, color_format, cache)
+            make_pipeline(device, label, module, layout, geometry, target, cache)
         };
         let flat = |label, source| make(label, &shader(label, source), Geometry::Quad);
         let wave = shader("Wave", launcher_shader!("wave"));
@@ -520,7 +520,7 @@ impl LauncherRenderer {
         };
 
         Self {
-            color_format,
+            target,
             bubble_mesh,
             mipmap_gen,
             icon_array,
@@ -600,7 +600,7 @@ impl LauncherRenderer {
             MsaaTargets {
                 width,
                 height,
-                color: view("Launcher color", self.color_format),
+                color: view("Launcher color", self.target.format),
                 depth: view("Launcher depth", DEPTH_FORMAT),
             }
         })
@@ -705,7 +705,7 @@ fn make_pipeline(
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     geometry: Geometry,
-    color_format: TextureFormat,
+    target: ColorTarget,
     cache: Option<&PipelineCache>,
 ) -> Pipeline {
     let coin = matches!(
@@ -737,11 +737,11 @@ fn make_pipeline(
             module: shader,
             entry_point: Some(fragment),
             compilation_options: PipelineCompilationOptions {
-                constants: &[("TARGET_IS_SRGB", f64::from(color_format.is_srgb()))],
+                constants: &target.shader_constants(),
                 ..Default::default()
             },
             targets: &[Some(ColorTargetState {
-                format: color_format,
+                format: target.format,
                 blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 write_mask: ColorWrites::ALL,
             })],

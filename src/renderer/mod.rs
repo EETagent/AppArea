@@ -1,3 +1,4 @@
+mod color;
 pub mod context;
 pub mod exporter;
 pub mod mesh;
@@ -7,6 +8,8 @@ pub mod text;
 pub mod texture_array;
 
 use thiserror::Error;
+
+pub use color::ColorTarget;
 
 #[derive(Debug, Error)]
 pub enum RendererError {

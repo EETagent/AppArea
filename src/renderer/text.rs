@@ -2,13 +2,13 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use glyphon::{
-    Attrs, Buffer, Cache, Color, Family, FontSystem, Metrics, Resolution, Shaping, SwashCache,
-    TextArea, TextAtlas, TextBounds, TextRenderer, Viewport, Weight, Wrap,
+    Attrs, Buffer, Cache, Family, FontSystem, Metrics, Resolution, Shaping, SwashCache, TextArea,
+    TextAtlas, TextBounds, TextRenderer, Viewport, Weight, Wrap,
 };
-use wgpu::{CompareFunction, Device, Queue, RenderPass, TextureFormat};
+use wgpu::{CompareFunction, Device, Queue, RenderPass};
 
-use crate::renderer::RendererError;
 use crate::renderer::context::{LAUNCHER_MSAA, launcher_depth};
+use crate::renderer::{ColorTarget, RendererError};
 
 #[derive(Debug, Clone)]
 pub struct LabelDrawRequest<'a> {
@@ -39,6 +39,7 @@ struct CachedLabelBuffer {
 /// batched draw inside the primary `4x MSAA + Depth32Float` `RenderPass` with dual dark shadows
 /// and clean horizontal ellipsis truncation (`…`).
 pub struct LabelRenderer {
+    target: ColorTarget,
     font_system: FontSystem,
     swash_cache: SwashCache,
     viewport: Viewport,
@@ -49,12 +50,13 @@ pub struct LabelRenderer {
 
 impl LabelRenderer {
     #[must_use]
-    pub fn new(device: &Device, queue: &Queue, color_format: TextureFormat) -> Self {
+    pub fn new(device: &Device, queue: &Queue, target: impl Into<ColorTarget>) -> Self {
+        let target = target.into();
         let font_system = FontSystem::new();
         let swash_cache = SwashCache::new();
         let cache = Cache::new(device);
         let viewport = Viewport::new(device, &cache);
-        let mut atlas = TextAtlas::new(device, queue, &cache, color_format);
+        let mut atlas = TextAtlas::new(device, queue, &cache, target.format);
 
         let text_renderer = TextRenderer::new(
             &mut atlas,
@@ -64,6 +66,7 @@ impl LabelRenderer {
         );
 
         Self {
+            target,
             font_system,
             swash_cache,
             viewport,
@@ -181,13 +184,13 @@ impl LabelRenderer {
                 } else {
                     req.center_x_px - cached.measured_width_px * 0.5
                 };
-                let area = |offset: f32, [r, g, b]: [u8; 3], alpha: f32| TextArea {
+                let area = |offset: f32, rgb, alpha: f32| TextArea {
                     buffer: &cached.buffer,
                     left,
                     top: req.top_y_px + offset * req.scale_factor.max(1.0),
                     scale: 1.0,
                     bounds,
-                    default_color: Color::rgba(r, g, b, (alpha * 255.0) as u8),
+                    default_color: self.target.glyph_color(rgb, (alpha * 255.0) as u8),
                     custom_glyphs: &[],
                 };
                 let shadow = |offset, color, weight: f32, cap| {

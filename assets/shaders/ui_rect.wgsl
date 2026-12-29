@@ -11,9 +11,9 @@ struct UiGlobals {
 struct UiRectInstance {
     rect_px: vec4<f32>,       // x, y, width, height in physical pixels (top-left origin)
     clip_px: vec4<f32>,       // min_x, min_y, max_x, max_y in physical pixels
-    color_top: vec4<f32>,     // linear RGBA (straight alpha)
-    color_bottom: vec4<f32>,  // linear RGBA (straight alpha)
-    border_color: vec4<f32>,  // linear RGBA (straight alpha)
+    color_top: vec4<f32>,     // sRGB (straight alpha)
+    color_bottom: vec4<f32>,  // sRGB (straight alpha)
+    border_color: vec4<f32>,  // sRGB (straight alpha)
     params: vec4<f32>,        // x = corner_radius_px, y = border_width_px, z = soft_blur_px, w = shape_kind
 };
 
@@ -47,16 +47,10 @@ fn sd_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     return length(pa - ba * h);
 }
 
-fn sd_right_triangle(p: vec2<f32>) -> f32 {
-    // Sleek elongated PS Vita right-pointing disclosure triangle
-    let a = vec2<f32>(-0.36, -0.44);
-    let b = vec2<f32>(0.46, 0.0);
-    let c = vec2<f32>(-0.36, 0.44);
-
+fn sd_triangle(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> f32 {
     let e0 = b - a;
     let e1 = c - b;
     let e2 = a - c;
-
     let v0 = p - a;
     let v1 = p - b;
     let v2 = p - c;
@@ -93,26 +87,16 @@ fn sd_vita_back_arrow(u: vec2<f32>) -> f32 {
 
     // Crisp solid triangular left-pointing arrowhead
     let hp = u - vec2<f32>(-0.30, -0.22);
-    let a = vec2<f32>(0.20, -0.30);
-    let b = vec2<f32>(-0.28, 0.0);
-    let c = vec2<f32>(0.20, 0.30);
-    let e0 = b - a;
-    let e1 = c - b;
-    let e2 = a - c;
-    let v0 = hp - a;
-    let v1 = hp - b;
-    let v2 = hp - c;
-    let pq0 = v0 - e0 * clamp(dot(v0, e0) / dot(e0, e0), 0.0, 1.0);
-    let pq1 = v1 - e1 * clamp(dot(v1, e1) / dot(e1, e1), 0.0, 1.0);
-    let pq2 = v2 - e2 * clamp(dot(v2, e2) / dot(e2, e2), 0.0, 1.0);
-    let s = sign(e0.x * e2.y - e0.y * e2.x);
-    let d0 = vec2<f32>(dot(pq0, pq0), s * (v0.x * e0.y - v0.y * e0.x));
-    let d1 = vec2<f32>(dot(pq1, pq1), s * (v1.x * e1.y - v1.y * e1.x));
-    let d2 = vec2<f32>(dot(pq2, pq2), s * (v2.x * e2.y - v2.y * e2.x));
-    let dm = min(min(d0, d1), d2);
-    let head = -sqrt(dm.x) * sign(dm.y);
-
+    let head = sd_triangle(hp, vec2<f32>(0.20, -0.30), vec2<f32>(-0.28, 0.0), vec2<f32>(0.20, 0.30));
     return min(stem, head);
+}
+
+fn symbol_distance(kind: i32, p: vec2<f32>) -> f32 {
+    if (kind == 1) { return sd_vita_checkmark(p); }
+    if (kind == 2) {
+        return sd_triangle(p, vec2<f32>(-0.36, -0.44), vec2<f32>(0.46, 0.0), vec2<f32>(-0.36, 0.44));
+    }
+    return sd_vita_back_arrow(p);
 }
 
 fn sd_vita_toolbox(u: vec2<f32>) -> f32 {
@@ -132,6 +116,11 @@ fn sd_vita_toolbox(u: vec2<f32>) -> f32 {
     let shell = min(handle, min(lid, body));
     let split = max(shell, -seam_cut);
     return min(split, min(clasp_l, clasp_r));
+}
+
+// Convert the stops before interpolation, once per vertex instead of per fragment.
+fn ui_color(c: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(target_rgb(c.rgb), c.a);
 }
 
 @vertex
@@ -163,9 +152,9 @@ fn vs_main(
     out.local_px = pos_px - center;
     out.half_size = sz * 0.5;
     out.clip_bounds = inst.clip_px;
-    out.color_top = inst.color_top;
-    out.color_bottom = inst.color_bottom;
-    out.border_color = inst.border_color;
+    out.color_top = ui_color(inst.color_top);
+    out.color_bottom = ui_color(inst.color_bottom);
+    out.border_color = ui_color(inst.border_color);
     out.params = inst.params;
     out.uv_y = clamp((pos_px.y - origin.y) / max(sz.y, 1.0), 0.0, 1.0);
     return out;
@@ -188,49 +177,22 @@ fn fs_main(v: VsOut) -> @location(0) vec4<f32> {
         let u = v.local_px / max(v.half_size, vec2<f32>(1.0, 1.0));
         let aa_u = 1.15 / min_half;
 
-        if (shape_kind == 1) {
-            let d_fg = sd_vita_checkmark(u);
-            let d_sh = sd_vita_checkmark(u - vec2<f32>(0.02, 0.08));
+        if (shape_kind <= 3) {
+            // xy = shadow offset, zw = signed antialiasing widths.
+            var shadow = vec4<f32>(0.0, 0.06, -1.5, 2.0);
+            if (shape_kind == 1) { shadow = vec4<f32>(0.02, 0.08, -1.8, 2.2); }
+            if (shape_kind == 2) { shadow = vec4<f32>(0.0, 0.08, -1.6, 2.0); }
+            let d_fg = symbol_distance(shape_kind, u);
+            let d_sh = symbol_distance(shape_kind, u - shadow.xy);
             let fg_cov = 1.0 - smoothstep(-aa_u, aa_u, d_fg);
-            let sh_cov = 1.0 - smoothstep(-aa_u * 1.8, aa_u * 2.2, d_sh);
+            let sh_cov = 1.0 - smoothstep(aa_u * shadow.z, aa_u * shadow.w, d_sh);
             let fg_a = fill_col.a * fg_cov;
             let sh_a = v.border_color.a * sh_cov * (1.0 - fg_cov);
-            let out_rgb = fill_col.rgb * fg_a + v.border_color.rgb * sh_a;
             let out_a = fg_a + sh_a;
             if (out_a <= 0.001) {
                 discard;
             }
-            return vec4<f32>(out_rgb, out_a);
-        }
-
-        if (shape_kind == 2) {
-            let d_fg = sd_right_triangle(u);
-            let d_sh = sd_right_triangle(u - vec2<f32>(0.0, 0.08));
-            let fg_cov = 1.0 - smoothstep(-aa_u, aa_u, d_fg);
-            let sh_cov = 1.0 - smoothstep(-aa_u * 1.6, aa_u * 2.0, d_sh);
-            let fg_a = fill_col.a * fg_cov;
-            let sh_a = v.border_color.a * sh_cov * (1.0 - fg_cov);
-            let out_rgb = fill_col.rgb * fg_a + v.border_color.rgb * sh_a;
-            let out_a = fg_a + sh_a;
-            if (out_a <= 0.001) {
-                discard;
-            }
-            return vec4<f32>(out_rgb, out_a);
-        }
-
-        if (shape_kind == 3) {
-            let d_fg = sd_vita_back_arrow(u);
-            let d_sh = sd_vita_back_arrow(u - vec2<f32>(0.0, 0.06));
-            let fg_cov = 1.0 - smoothstep(-aa_u, aa_u, d_fg);
-            let sh_cov = 1.0 - smoothstep(-aa_u * 1.5, aa_u * 2.0, d_sh);
-            let fg_a = fill_col.a * fg_cov;
-            let sh_a = v.border_color.a * sh_cov * (1.0 - fg_cov);
-            let out_rgb = fill_col.rgb * fg_a + v.border_color.rgb * sh_a;
-            let out_a = fg_a + sh_a;
-            if (out_a <= 0.001) {
-                discard;
-            }
-            return vec4<f32>(out_rgb, out_a);
+            return vec4<f32>(fill_col.rgb * fg_a + v.border_color.rgb * sh_a, out_a);
         }
 
         if (shape_kind == 4) {
@@ -263,7 +225,7 @@ fn fs_main(v: VsOut) -> @location(0) vec4<f32> {
             let spec_dome = (1.0 - smoothstep(0.42, 0.96, length(spec_pos)))
                 * (1.0 - smoothstep(-0.72, 0.15, u.y))
                 * (0.45 + 0.55 * dome_z);
-            col = mix(col, vec3<f32>(0.90, 1.0, 0.92), spec_dome * v.params.y);
+            col = mix(col, target_linear(vec3<f32>(0.90, 1.0, 0.92)), spec_dome * v.params.y);
             // Very soft feathered inner-edge glow (subtle jelly rim, never a sharp white stroke)
             let soft_rim = smoothstep(0.76, 0.96, r) * (1.0 - smoothstep(-0.65, 0.35, u.y));
             col = mix(col, v.border_color.rgb, soft_rim * v.border_color.a);

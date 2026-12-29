@@ -7,8 +7,8 @@ use crate::ui::hotkey::ShortcutEditor;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use glyphon::{
-    Attrs, Buffer, Cache, Color as GlyphonColor, Family, FontSystem, Metrics, Resolution, Shaping,
-    SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport, Weight, Wrap,
+    Attrs, Buffer, Cache, Family, FontSystem, Metrics, Resolution, Shaping, SwashCache, TextArea,
+    TextAtlas, TextBounds, TextRenderer, Viewport, Weight, Wrap,
 };
 use wgpu::{
     AddressMode, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
@@ -19,9 +19,8 @@ use wgpu::{
     PipelineLayoutDescriptor, PrimitiveState, PrimitiveTopology, RenderPassColorAttachment,
     RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType,
     SamplerDescriptor, ShaderModuleDescriptor, ShaderSource, ShaderStages, StoreOp, Surface,
-    SurfaceConfiguration, Texture, TextureDescriptor, TextureDimension, TextureFormat,
-    TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
-    VertexState,
+    SurfaceConfiguration, Texture, TextureDescriptor, TextureDimension, TextureSampleType,
+    TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, VertexState,
 };
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
@@ -35,10 +34,13 @@ use crate::config::settings::{
     MIN_CUSTOM_GRID_COLUMNS, MIN_CUSTOM_GRID_ROWS, MotionFeelPreset, VitaSettings,
 };
 use crate::config::themes::ThemeRegistry;
-use crate::renderer::RendererError;
 use crate::renderer::context::GpuContext;
+use crate::renderer::{ColorTarget, RendererError};
 
-const UI_RECT_SHADER: &str = include_str!("../../assets/shaders/ui_rect.wgsl");
+const UI_RECT_SHADER: &str = concat!(
+    include_str!("../../assets/shaders/color.wgsl"),
+    include_str!("../../assets/shaders/ui_rect.wgsl"),
+);
 const UI_PLANE_SHADER: &str = include_str!("../../assets/shaders/ui_plane.wgsl");
 
 const HEADER_HEIGHT: f32 = 60.0;
@@ -279,37 +281,13 @@ impl UiColor {
         }
     }
 
-    fn to_gpu(self, target_is_srgb: bool) -> [f32; 4] {
-        let r = f32::from(self.r) / 255.0;
-        let g = f32::from(self.g) / 255.0;
-        let b = f32::from(self.b) / 255.0;
-        if target_is_srgb {
-            [
-                srgb_to_linear(r),
-                srgb_to_linear(g),
-                srgb_to_linear(b),
-                self.a.clamp(0.0, 1.0),
-            ]
-        } else {
-            [r, g, b, self.a.clamp(0.0, 1.0)]
-        }
+    fn rgba_f32(self) -> [f32; 4] {
+        let [r, g, b] = [self.r, self.g, self.b].map(|c| f32::from(c) / 255.0);
+        [r, g, b, self.a.clamp(0.0, 1.0)]
     }
 
-    fn to_glyphon(self) -> GlyphonColor {
-        GlyphonColor::rgba(
-            self.r,
-            self.g,
-            self.b,
-            (self.a.clamp(0.0, 1.0) * 255.0).round() as u8,
-        )
-    }
-}
-
-fn srgb_to_linear(c: f32) -> f32 {
-    if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
+    fn to_glyphon(self, target: ColorTarget) -> glyphon::Color {
+        target.glyph_color([self.r, self.g, self.b], (self.a * 255.0).round() as u8)
     }
 }
 
@@ -418,7 +396,7 @@ struct ParentOffscreenTarget {
 /// Reusable zero-dependency GPU renderer for the 1:1 authentic PS Vita Settings UI
 /// (`ui_rect.wgsl` + `ui_plane.wgsl` + `glyphon`), sharing `Arc<wgpu::Device>` & `Arc<wgpu::Queue>`.
 struct SettingsUiGpu {
-    surface_format: TextureFormat,
+    target: ColorTarget,
     rect_pipeline: RenderPipeline,
     rect_bgl: BindGroupLayout,
     globals_buf: GpuBuffer,
@@ -443,7 +421,13 @@ struct SettingsUiGpu {
 }
 
 impl SettingsUiGpu {
-    fn new(gpu: &GpuContext, surface_format: TextureFormat) -> Self {
+    fn new(gpu: &GpuContext, target: ColorTarget) -> Self {
+        let surface_format = target.format;
+        let constants = target.shader_constants();
+        let options = wgpu::PipelineCompilationOptions {
+            constants: &constants,
+            ..Default::default()
+        };
         let device = &gpu.device;
         let queue = &gpu.queue;
 
@@ -490,7 +474,7 @@ impl SettingsUiGpu {
             vertex: VertexState {
                 module: &rect_shader,
                 entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                compilation_options: options.clone(),
                 buffers: &[],
             },
             primitive: PrimitiveState {
@@ -506,7 +490,7 @@ impl SettingsUiGpu {
             fragment: Some(FragmentState {
                 module: &rect_shader,
                 entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                compilation_options: options,
                 targets: &[Some(ColorTargetState {
                     format: surface_format,
                     blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
@@ -635,7 +619,7 @@ impl SettingsUiGpu {
             TextRenderer::new(&mut text_atlas, device, MultisampleState::default(), None);
 
         Self {
-            surface_format,
+            target,
             rect_pipeline,
             rect_bgl,
             globals_buf,
@@ -715,7 +699,7 @@ impl SettingsUiGpu {
             mip_level_count: 1,
             sample_count: 1,
             dimension: TextureDimension::D2,
-            format: self.surface_format,
+            format: self.target.format,
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
@@ -747,27 +731,21 @@ impl SettingsUiGpu {
         });
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn prepare_text_list(
-        font_system: &mut FontSystem,
-        swash_cache: &mut SwashCache,
-        text_atlas: &mut TextAtlas,
-        text_viewport: &Viewport,
-        renderer: &mut TextRenderer,
-        text_cache: &mut HashMap<TextCacheKey, CachedText>,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        w_px: u32,
-        h_px: u32,
+        &mut self,
+        gpu: &GpuContext,
+        [w_px, h_px]: [u32; 2],
         scale_factor: f32,
         cmds: &[UiTextCmd],
+        parent: bool,
     ) {
+        let text_cache = &mut self.text_cache;
         if text_cache.len() > 640 {
             text_cache.clear();
         }
         for cmd in cmds {
             if !text_cache.contains_key(&cmd.key) {
-                let shaped = shape_ui_text(font_system, &cmd.key);
+                let shaped = shape_ui_text(&mut self.font_system, &cmd.key);
                 text_cache.insert(cmd.key.clone(), shaped);
             }
         }
@@ -805,14 +783,14 @@ impl SettingsUiGpu {
             }
 
             if cmd.shadow {
-                let sh_a = ((cmd.color.a * 0.42).clamp(0.0, 1.0) * 255.0).round() as u8;
                 text_areas.push(TextArea {
                     buffer: &cached.buffer,
                     left,
                     top: top + 1.0 * scale_factor,
                     scale: 1.0,
                     bounds,
-                    default_color: GlyphonColor::rgba(0, 32, 8, sh_a),
+                    default_color: UiColor::rgba(0, 32, 8, cmd.color.a * 0.42)
+                        .to_glyphon(self.target),
                     custom_glyphs: &[],
                 });
             }
@@ -823,19 +801,24 @@ impl SettingsUiGpu {
                 top,
                 scale: 1.0,
                 bounds,
-                default_color: cmd.color.to_glyphon(),
+                default_color: cmd.color.to_glyphon(self.target),
                 custom_glyphs: &[],
             });
         }
 
+        let renderer = if parent {
+            &mut self.parent_text_renderer
+        } else {
+            &mut self.text_renderer
+        };
         let _ = renderer.prepare(
-            device,
-            queue,
-            font_system,
-            text_atlas,
-            text_viewport,
+            &gpu.device,
+            &gpu.queue,
+            &mut self.font_system,
+            &mut self.text_atlas,
+            &self.text_viewport,
             text_areas,
-            swash_cache,
+            &mut self.swash_cache,
         );
     }
 
@@ -904,20 +887,7 @@ impl SettingsUiGpu {
 
         if has_parent_plane {
             self.ensure_parent_target(&gpu.device, w_px, h_px);
-            Self::prepare_text_list(
-                &mut self.font_system,
-                &mut self.swash_cache,
-                &mut self.text_atlas,
-                &self.text_viewport,
-                &mut self.parent_text_renderer,
-                &mut self.text_cache,
-                &gpu.device,
-                &gpu.queue,
-                w_px,
-                h_px,
-                scale_factor,
-                &ui.parent_texts,
-            );
+            self.prepare_text_list(gpu, [w_px, h_px], scale_factor, &ui.parent_texts, true);
 
             // Compute exact 3D right-handed perspective MVP hinging the parent screen cleanly on
             // the far-left edge and swinging backward into -Z at +77° (1:1 PS Vita HENkaku depth,
@@ -975,22 +945,9 @@ impl SettingsUiGpu {
         }
 
         // Prepare foreground text for the main Settings render pass
-        Self::prepare_text_list(
-            &mut self.font_system,
-            &mut self.swash_cache,
-            &mut self.text_atlas,
-            &self.text_viewport,
-            &mut self.text_renderer,
-            &mut self.text_cache,
-            &gpu.device,
-            &gpu.queue,
-            w_px,
-            h_px,
-            scale_factor,
-            &ui.texts,
-        );
+        self.prepare_text_list(gpu, [w_px, h_px], scale_factor, &ui.texts, false);
 
-        let clear_col = UiColor::rgb(3, 98, 16).to_gpu(self.surface_format.is_srgb());
+        let clear_col = self.target.rgb([3, 98, 16]);
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("AppArea Settings Main Pass"),
@@ -1096,7 +1053,6 @@ struct UiPainter<'a> {
     texts: &'a mut Vec<UiTextCmd>,
     input: &'a mut UiInputState,
     scale_factor: f32,
-    surface_is_srgb: bool,
     clip_stack: Vec<Rect>,
     occluders: Vec<HitRegion>,
     window_rect: Rect,
@@ -1112,7 +1068,6 @@ impl<'a> UiPainter<'a> {
         width_pt: f32,
         height_pt: f32,
         scale_factor: f32,
-        surface_is_srgb: bool,
     ) -> Self {
         rects.clear();
         texts.clear();
@@ -1122,7 +1077,6 @@ impl<'a> UiPainter<'a> {
             texts,
             input,
             scale_factor,
-            surface_is_srgb,
             clip_stack: vec![window_rect],
             occluders: Vec::new(),
             window_rect,
@@ -1190,9 +1144,9 @@ impl<'a> UiPainter<'a> {
         self.rects.push(UiRectInstance {
             rect_px: [rect.x * s, rect.y * s, rect.w * s, rect.h * s],
             clip_px: [clip.x * s, clip.y * s, clip.right() * s, clip.bottom() * s],
-            color_top: top.to_gpu(self.surface_is_srgb),
-            color_bottom: bottom.to_gpu(self.surface_is_srgb),
-            border_color: border.to_gpu(self.surface_is_srgb),
+            color_top: top.rgba_f32(),
+            color_bottom: bottom.rgba_f32(),
+            border_color: border.rgba_f32(),
             params: [radius_pt * s, border_pt * s, blur_pt * s, shape_kind],
         });
     }
@@ -1221,9 +1175,9 @@ impl<'a> UiPainter<'a> {
         self.rects.push(UiRectInstance {
             rect_px: [rect.x * s, rect.y * s, rect.w * s, rect.h * s],
             clip_px: [clip.x * s, clip.y * s, clip.right() * s, clip.bottom() * s],
-            color_top: top.to_gpu(self.surface_is_srgb),
-            color_bottom: bottom.to_gpu(self.surface_is_srgb),
-            border_color: border.to_gpu(self.surface_is_srgb),
+            color_top: top.rgba_f32(),
+            color_bottom: bottom.rgba_f32(),
+            border_color: border.rgba_f32(),
             params,
         });
     }
@@ -1701,7 +1655,7 @@ impl SettingsWindow {
         let surface = gpu.instance.create_surface(window.clone())?;
         let surface_config =
             gpu.configure_surface(&surface, size.width, size.height, false, true)?;
-        let gpu_ui = SettingsUiGpu::new(gpu, surface_config.format);
+        let gpu_ui = SettingsUiGpu::new(gpu, (&surface_config).into());
 
         Ok(Self {
             surface,
@@ -1939,15 +1893,10 @@ impl SettingsWindow {
         let scale_factor = self.window.scale_factor().max(1.0) as f32;
         let width_pt = self.surface_config.width as f32 / scale_factor;
         let height_pt = self.surface_config.height as f32 / scale_factor;
-        let is_srgb = self.surface_config.format.is_srgb();
 
-        let frame_out = self.view.build(
-            settings,
-            themes,
-            [width_pt, height_pt],
-            scale_factor,
-            is_srgb,
-        );
+        let frame_out = self
+            .view
+            .build(settings, themes, [width_pt, height_pt], scale_factor);
         self.view.input.end_frame();
         settings.clamp_in_place();
         let changed = *settings != before;
@@ -1966,7 +1915,7 @@ impl SettingsWindow {
             }
         };
 
-        let view = frame.texture.create_view(&TextureViewDescriptor::default());
+        let view = self.gpu_ui.target.view(&frame);
         self.gpu_ui.render_to_view(
             gpu,
             &view,
@@ -1998,7 +1947,6 @@ impl SettingsView {
         themes: &ThemeRegistry,
         [width_pt, height_pt]: [f32; 2],
         scale_factor: f32,
-        surface_is_srgb: bool,
     ) -> FrameBuildOutput {
         let Self {
             input,
@@ -2066,19 +2014,10 @@ impl SettingsView {
                 width_pt,
                 height_pt,
                 scale_factor,
-                surface_is_srgb,
             );
         }
 
-        let mut ui = UiPainter::new(
-            rects,
-            texts,
-            input,
-            width_pt,
-            height_pt,
-            scale_factor,
-            surface_is_srgb,
-        );
+        let mut ui = UiPainter::new(rects, texts, input, width_pt, height_pt, scale_factor);
         ui.needs_followup_redraw = back_navigated_this_frame;
 
         // ── 1. Iconic PS Vita Emerald-Green Glass Backdrop (3-stop OLED curve) ────
@@ -2351,7 +2290,6 @@ impl SettingsView {
 
 /// Renders the parent Root Settings menu into transparent offscreen buffers so `ui_plane.wgsl`
 /// projects it as a genuine 3D perspective-rotated plane along the left edge on sub-pages.
-#[allow(clippy::too_many_arguments)]
 fn build_parent_root_plane_geometry(
     parent_rects: &mut Vec<UiRectInstance>,
     parent_texts: &mut Vec<UiTextCmd>,
@@ -2360,7 +2298,6 @@ fn build_parent_root_plane_geometry(
     width_pt: f32,
     height_pt: f32,
     scale_factor: f32,
-    surface_is_srgb: bool,
 ) {
     let mut dummy_input = UiInputState::default();
     let mut ui = UiPainter::new(
@@ -2370,7 +2307,6 @@ fn build_parent_root_plane_geometry(
         width_pt,
         height_pt,
         scale_factor,
-        surface_is_srgb,
     );
     ui.interaction_enabled = false;
 
@@ -2731,7 +2667,7 @@ mod tests {
     use super::*;
     use wgpu::{
         COPY_BYTES_PER_ROW_ALIGNMENT, Extent3d, MapMode, PollType, TexelCopyBufferInfo,
-        TexelCopyBufferLayout, TextureDescriptor, TextureDimension, TextureUsages,
+        TexelCopyBufferLayout, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
     };
 
     #[test]
@@ -2772,7 +2708,7 @@ mod tests {
             (AppLanguage::En, "33 per page"),
         ] {
             settings.language = language;
-            view.build(&mut settings, &themes, [820.0, 520.0], 2.0, true);
+            view.build(&mut settings, &themes, [820.0, 520.0], 2.0);
             assert!(!view.rects.is_empty());
             assert!(!view.parent_texts.is_empty());
             assert!(
@@ -2802,7 +2738,7 @@ mod tests {
         let themes = ThemeRegistry::default();
         let mut view = SettingsView::new(SettingsPage::LanguageAndSystem);
         let size = [820.0, 1000.0];
-        view.build(&mut settings, &themes, size, 1.0, true);
+        view.build(&mut settings, &themes, size, 1.0);
         let label = L10n::new(settings.language).watch_app_folders();
         let row = view
             .texts
@@ -2813,7 +2749,7 @@ mod tests {
         let point = Some([300.0, row.y + row.h * 0.5]);
         view.input.pressed_pos = point;
         view.input.click_pos = point;
-        view.build(&mut settings, &themes, size, 1.0, true);
+        view.build(&mut settings, &themes, size, 1.0);
         assert!(!settings.watch_app_folders);
         settings.reset_developer_parameters();
         assert!(!settings.watch_app_folders);
@@ -2828,7 +2764,7 @@ mod tests {
         let themes = ThemeRegistry::default();
         let mut view = SettingsView::new(SettingsPage::LanguageAndSystem);
         let size = [820.0, 1400.0];
-        view.build(&mut settings, &themes, size, 1.0, true);
+        view.build(&mut settings, &themes, size, 1.0);
         let row = view
             .texts
             .iter()
@@ -2838,7 +2774,7 @@ mod tests {
         let point = Some([300.0, row.y + row.h * 0.5]);
         view.input.pressed_pos = point;
         view.input.click_pos = point;
-        let out = view.build(&mut settings, &themes, size, 1.0, true);
+        let out = view.build(&mut settings, &themes, size, 1.0);
         assert_eq!(out.commands, [SettingsCommand::RescanApps]);
         assert!(settings.hidden_apps.is_empty());
     }
@@ -2865,7 +2801,7 @@ mod tests {
                 ..UiInputState::default()
             };
 
-            let out = view.build(&mut settings, &themes, size, 2.0, true);
+            let out = view.build(&mut settings, &themes, size, 2.0);
             view.input.end_frame();
 
             assert_eq!(
@@ -2886,7 +2822,7 @@ mod tests {
             view.input.pressed_pos = Some(drawer_click);
             view.input.click_pos = Some(drawer_click);
 
-            view.build(&mut settings, &themes, size, 2.0, true);
+            view.build(&mut settings, &themes, size, 2.0);
             view.input.end_frame();
 
             assert_eq!(
@@ -2918,7 +2854,7 @@ mod tests {
         // Prime scroll clamp so the last row sits squarely at the bottom of the viewport, then
         // capture the unhovered baseline feather-bar count at that exact scroll offset.
         for _ in 0..2 {
-            view.build(&mut settings, &themes, size, 2.0, true);
+            view.build(&mut settings, &themes, size, 2.0);
             view.input.end_frame();
         }
         let baseline_feather_bars = view.feather_bars();
@@ -2926,7 +2862,7 @@ mod tests {
         // Sanity-check that hovering at the same Y to the right of the Back/peek gutter DOES
         // highlight the bottom setting row, ensuring our overlap test is non-vacuous.
         view.input.pointer_pos = Some([300.0, back_pt[1]]);
-        view.build(&mut settings, &themes, size, 2.0, true);
+        view.build(&mut settings, &themes, size, 2.0);
         view.input.end_frame();
         let row_hovered_feather_bars = view.feather_bars();
         assert!(
@@ -2938,7 +2874,7 @@ mod tests {
         // Hover directly over the Back orb: overlapping row MUST NOT highlight, and the Back orb
         // + Back arrow MUST be the topmost (last-drawn) primitives in `rects`.
         view.input.pointer_pos = Some(back_pt);
-        view.build(&mut settings, &themes, size, 2.0, true);
+        view.build(&mut settings, &themes, size, 2.0);
         view.input.end_frame();
         let hovered_feather_bars = view.feather_bars();
         assert_eq!(
@@ -2972,7 +2908,7 @@ mod tests {
         view.input.pressed_pos = Some(back_pt);
         view.input.just_pressed_pos = Some(back_pt);
         view.input.mouse_down = true;
-        view.build(&mut settings, &themes, size, 2.0, true);
+        view.build(&mut settings, &themes, size, 2.0);
         view.input.end_frame();
         let pressed_orb = view
             .rects
@@ -2994,7 +2930,7 @@ mod tests {
         view.input.pointer_pos = Some(back_pt);
         view.input.pressed_pos = Some(back_pt);
         view.input.click_pos = Some(back_pt);
-        let out = view.build(&mut settings, &themes, size, 2.0, true);
+        let out = view.build(&mut settings, &themes, size, 2.0);
         view.input.end_frame();
 
         assert_eq!(
@@ -3026,7 +2962,7 @@ mod tests {
             click_pos: Some(back_pt),
             ..UiInputState::default()
         };
-        let commands = view.build(&mut settings, &themes, size, 2.0, true).commands;
+        let commands = view.build(&mut settings, &themes, size, 2.0).commands;
         assert_eq!(view.page, SettingsPage::Root);
         assert!(
             commands.is_empty(),
@@ -3048,7 +2984,7 @@ mod tests {
 
         // Prime scroll to bottom so the last checkbox row overlaps `height_pt - 30.0`.
         view.input.scroll_y = 500.0;
-        view.build(&mut settings, &themes, size, 2.0, true);
+        view.build(&mut settings, &themes, size, 2.0);
         let bottom_scroll = view.input.scroll_y;
 
         // A release across the boundary between the Back button and the row activates neither.
@@ -3060,7 +2996,7 @@ mod tests {
                 click_pos: Some(release),
                 ..UiInputState::default()
             };
-            view.build(&mut settings, &themes, size, 2.0, true);
+            view.build(&mut settings, &themes, size, 2.0);
             assert_eq!(view.page, SettingsPage::ThemeAndDisplay);
             assert_eq!(settings, initial);
         }
@@ -3073,7 +3009,7 @@ mod tests {
             click_pos: Some(row_pt),
             ..UiInputState::default()
         };
-        view.build(&mut settings, &themes, size, 2.0, true);
+        view.build(&mut settings, &themes, size, 2.0);
         assert_eq!(view.page, SettingsPage::ThemeAndDisplay);
         assert_ne!(
             settings, initial,
@@ -3093,11 +3029,11 @@ mod tests {
         let initial_labels = settings.show_labels;
         let mut view = SettingsView::new(SettingsPage::ThemeAndDisplay);
 
-        view.build(&mut settings, &themes, size, 2.0, true);
+        view.build(&mut settings, &themes, size, 2.0);
         let baseline_feathers = view.feather_bars();
 
         view.input.pointer_pos = Some(peek_pt);
-        view.build(&mut settings, &themes, size, 2.0, true);
+        view.build(&mut settings, &themes, size, 2.0);
         assert_eq!(
             view.feather_bars(),
             baseline_feathers,
@@ -3106,7 +3042,7 @@ mod tests {
 
         view.input.pressed_pos = Some(peek_pt);
         view.input.click_pos = Some(peek_pt);
-        view.build(&mut settings, &themes, size, 2.0, true);
+        view.build(&mut settings, &themes, size, 2.0);
         assert_eq!(view.page, SettingsPage::Root);
         assert_eq!(settings.show_labels, initial_labels);
     }
@@ -3115,14 +3051,13 @@ mod tests {
     fn render_offscreen_state(
         gpu: &GpuContext,
         ui_gpu: &mut SettingsUiGpu,
-        format: TextureFormat,
         page: SettingsPage,
         picker: Option<ActivePicker>,
         simulate_back_pressed: bool,
         settings: &mut VitaSettings,
         themes: &ThemeRegistry,
         filename: &str,
-    ) {
+    ) -> Vec<u8> {
         let width_pt = 820.0_f32;
         let height_pt = 520.0_f32;
         let scale = 2.0_f32;
@@ -3135,13 +3070,7 @@ mod tests {
             ui.input.pressed_pos = ui.input.pointer_pos;
             ui.input.mouse_down = true;
         }
-        let frame_out = ui.build(
-            settings,
-            themes,
-            [width_pt, height_pt],
-            scale,
-            format.is_srgb(),
-        );
+        let frame_out = ui.build(settings, themes, [width_pt, height_pt], scale);
 
         let tex = gpu.device.create_texture(&TextureDescriptor {
             label: Some("Vita Settings Preview Target"),
@@ -3153,7 +3082,7 @@ mod tests {
             mip_level_count: 1,
             sample_count: 1,
             dimension: TextureDimension::D2,
-            format,
+            format: ui_gpu.target.format,
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
             view_formats: &[],
         });
@@ -3218,7 +3147,7 @@ mod tests {
         );
 
         let out_dir = std::path::Path::new("out/verify");
-        if std::fs::create_dir_all(out_dir).is_ok() {
+        if !ui_gpu.target.display_p3 && std::fs::create_dir_all(out_dir).is_ok() {
             let _ = image::save_buffer(
                 out_dir.join(filename),
                 &rgba,
@@ -3227,13 +3156,14 @@ mod tests {
                 image::ColorType::Rgba8,
             );
         }
+        rgba
     }
 
     #[test]
     fn headless_settings_ui_pipeline_compiles_and_renders_png() {
         let gpu = GpuContext::new_headless(None).expect("GPU adapter");
         let format = TextureFormat::Rgba8UnormSrgb;
-        let mut ui_gpu = SettingsUiGpu::new(&gpu, format);
+        let mut ui_gpu = SettingsUiGpu::new(&gpu, format.into());
         let themes = ThemeRegistry::load_with_custom_dir(None);
 
         let mut settings_en = VitaSettings::default();
@@ -3242,7 +3172,6 @@ mod tests {
         render_offscreen_state(
             &gpu,
             &mut ui_gpu,
-            format,
             SettingsPage::Root,
             None,
             false,
@@ -3251,22 +3180,27 @@ mod tests {
             "vita_v2_root.png",
         );
 
-        render_offscreen_state(
-            &gpu,
-            &mut ui_gpu,
-            format,
-            SettingsPage::ThemeAndDisplay,
-            None,
-            false,
-            &mut settings_en,
-            &themes,
-            "vita_v2_subpage_3d.png",
-        );
+        let mut subpage = |renderer: &mut SettingsUiGpu| {
+            render_offscreen_state(
+                &gpu,
+                renderer,
+                SettingsPage::ThemeAndDisplay,
+                None,
+                false,
+                &mut settings_en,
+                &themes,
+                "vita_v2_subpage_3d.png",
+            )
+        };
+        let srgb = subpage(&mut ui_gpu);
+        let target = ColorTarget::TEST_P3;
+        let p3 = subpage(&mut SettingsUiGpu::new(&gpu, target));
+        // Sample both the projected parent menu and the foreground after blending.
+        target.assert_p3_matches(&srgb, &p3, 257, 4);
 
         render_offscreen_state(
             &gpu,
             &mut ui_gpu,
-            format,
             SettingsPage::ThemeAndDisplay,
             None,
             true,
@@ -3282,7 +3216,6 @@ mod tests {
         render_offscreen_state(
             &gpu,
             &mut ui_gpu,
-            format,
             SettingsPage::GridDensity,
             Some(ActivePicker::GridRows),
             false,
@@ -3294,7 +3227,6 @@ mod tests {
         render_offscreen_state(
             &gpu,
             &mut ui_gpu,
-            format,
             SettingsPage::ThemeAndDisplay,
             Some(ActivePicker::WaveTheme),
             false,

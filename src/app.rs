@@ -8,10 +8,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Sender, after, bounded, never, select_biased};
 use rayon::prelude::*;
 use tracing::{error, warn};
-use wgpu::{
-    CurrentSurfaceTexture, Instance, InstanceDescriptor, Surface, SurfaceConfiguration,
-    TextureViewDescriptor,
-};
+use wgpu::{CurrentSurfaceTexture, Instance, InstanceDescriptor, Surface, SurfaceConfiguration};
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
@@ -411,7 +408,7 @@ impl AppAreaApp {
         let renderer = LauncherRenderer::new(
             &gpu.device,
             &gpu.queue,
-            surface_config.format,
+            &surface_config,
             gpu.max_texture_array_layers,
             gpu.max_anisotropy,
             gpu.pipeline_cache.as_ref(),
@@ -582,7 +579,7 @@ impl AppAreaApp {
             if let CurrentSurfaceTexture::Success(frame)
             | CurrentSurfaceTexture::Suboptimal(frame) = launcher.surface.get_current_texture()
             {
-                let view = frame.texture.create_view(&TextureViewDescriptor::default());
+                let view = launcher.renderer.target.view(&frame);
                 launcher.renderer.render_transparent_clear(
                     &gpu.device,
                     &gpu.queue,
@@ -784,7 +781,7 @@ impl AppAreaApp {
             | CurrentSurfaceTexture::Validation => return,
         };
 
-        let view = frame.texture.create_view(&TextureViewDescriptor::default());
+        let view = launcher.renderer.target.view(&frame);
         let sf = launcher.window.scale_factor();
         if let Err(e) = launcher.renderer.render_frame(
             &gpu.device,

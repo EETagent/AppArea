@@ -5,8 +5,8 @@ use std::sync::Arc;
 use wgpu::{
     Adapter, CompositeAlphaMode, Device, DeviceDescriptor, Features, Instance, InstanceDescriptor,
     Limits, PipelineCache, PipelineCacheDescriptor, PowerPreference, PresentMode, Queue,
-    RequestAdapterOptions, Surface, SurfaceColorSpace, SurfaceConfiguration, TextureFormat,
-    TextureUsages,
+    RequestAdapterOptions, Surface, SurfaceCapabilities, SurfaceColorSpace, SurfaceColorSpaces,
+    SurfaceConfiguration, TextureFormat, TextureUsages,
 };
 
 use crate::config::atomic_write_bytes;
@@ -14,6 +14,34 @@ use crate::renderer::RendererError;
 
 pub const MSAA_SAMPLE_COUNT: u32 = 4;
 pub const DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
+
+fn surface_format(
+    caps: &SurfaceCapabilities,
+    prefer_srgb: bool,
+    can_reinterpret: bool,
+) -> Result<(TextureFormat, SurfaceColorSpace), RendererError> {
+    // Display P3 uses the sRGB transfer curve. Keep linear blending and MSAA resolves
+    // by selecting a format that performs the encoding in hardware.
+    if prefer_srgb {
+        let p3 = caps
+            .format_capabilities
+            .iter()
+            .filter(|pair| pair.color_spaces.contains(SurfaceColorSpaces::DISPLAY_P3))
+            .map(|pair| pair.format)
+            .filter(|f| f.is_srgb() || (can_reinterpret && f.add_srgb_suffix().is_srgb()))
+            .min_by_key(|f| !f.is_srgb());
+        if let Some(format) = p3 {
+            return Ok((format, SurfaceColorSpace::DisplayP3));
+        }
+    }
+    let format = caps
+        .formats
+        .iter()
+        .find(|f| f.is_srgb() == prefer_srgb)
+        .or_else(|| caps.formats.first())
+        .ok_or(RendererError::NoSurfaceFormat)?;
+    Ok((*format, SurfaceColorSpace::Auto))
+}
 
 // The launcher and glyphon pipelines must match both attachments of the same pass.
 pub(super) const LAUNCHER_MSAA: wgpu::MultisampleState = wgpu::MultisampleState {
@@ -184,23 +212,12 @@ impl GpuContext {
         prefer_srgb: bool,
     ) -> Result<SurfaceConfiguration, RendererError> {
         let caps = surface.get_capabilities(&self.adapter);
-        if caps.formats.is_empty() {
-            return Err(RendererError::NoSurfaceFormat);
-        }
-
-        let format = if prefer_srgb {
-            caps.formats
-                .iter()
-                .copied()
-                .find(TextureFormat::is_srgb)
-                .unwrap_or(caps.formats[0])
-        } else {
-            caps.formats
-                .iter()
-                .copied()
-                .find(|f| !f.is_srgb())
-                .unwrap_or(caps.formats[0])
-        };
+        let flags = self.adapter.get_downlevel_capabilities().flags;
+        let (format, color_space) = surface_format(
+            &caps,
+            prefer_srgb,
+            flags.contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS),
+        )?;
 
         let present_mode = if caps.present_modes.contains(&PresentMode::AutoVsync) {
             PresentMode::AutoVsync
@@ -243,9 +260,13 @@ impl GpuContext {
             height: height.max(1),
             present_mode,
             alpha_mode,
-            view_formats: vec![],
+            view_formats: if color_space == SurfaceColorSpace::DisplayP3 && !format.is_srgb() {
+                vec![format.add_srgb_suffix()]
+            } else {
+                vec![]
+            },
             desired_maximum_frame_latency: 1,
-            color_space: SurfaceColorSpace::Auto,
+            color_space,
         };
         surface.configure(&self.device, &config);
         Ok(config)
@@ -254,5 +275,49 @@ impl GpuContext {
     #[must_use]
     pub fn cache_path(&self) -> Option<&Path> {
         self.pipeline_cache_path.as_deref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wgpu::SurfaceFormatCapabilities;
+
+    #[test]
+    fn display_p3_requires_a_compatible_format_pair() {
+        let mut caps = SurfaceCapabilities::default();
+        assert!(surface_format(&caps, true, true).is_err());
+        let srgb = TextureFormat::Bgra8UnormSrgb;
+        caps.formats = vec![TextureFormat::Bgra8Unorm, srgb];
+        caps.format_capabilities.push(SurfaceFormatCapabilities {
+            format: TextureFormat::Rgba16Float,
+            color_spaces: SurfaceColorSpaces::DISPLAY_P3,
+        });
+        assert_eq!(
+            surface_format(&caps, true, true).unwrap(),
+            (srgb, SurfaceColorSpace::Auto)
+        );
+        caps.format_capabilities.push(SurfaceFormatCapabilities {
+            format: TextureFormat::Bgra8Unorm,
+            color_spaces: SurfaceColorSpaces::DISPLAY_P3,
+        });
+        assert_eq!(
+            surface_format(&caps, true, false).unwrap(),
+            (srgb, SurfaceColorSpace::Auto)
+        );
+        assert_eq!(
+            surface_format(&caps, true, true).unwrap(),
+            (TextureFormat::Bgra8Unorm, SurfaceColorSpace::DisplayP3)
+        );
+        // Explicit-only format pairs need not appear in caps.formats.
+        let p3 = TextureFormat::Rgba8UnormSrgb;
+        caps.format_capabilities.push(SurfaceFormatCapabilities {
+            format: p3,
+            color_spaces: SurfaceColorSpaces::DISPLAY_P3,
+        });
+        assert_eq!(
+            surface_format(&caps, true, true).unwrap(),
+            (p3, SurfaceColorSpace::DisplayP3)
+        );
     }
 }
