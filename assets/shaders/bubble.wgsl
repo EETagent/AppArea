@@ -3,7 +3,7 @@
 
 struct CoinInstance {
     transform: CoinTransform,
-    is_echo_shell: f32,
+    _pad: u32,
     icon_layer: u32,
 };
 
@@ -19,9 +19,8 @@ struct BubbleOut {
     @location(4) @interpolate(flat) alpha: f32,
     @location(5) @interpolate(flat) hover_glow: f32,
     @location(6) @interpolate(flat) rot_xy: vec2<f32>,
-    @location(7) @interpolate(flat) is_echo_shell: f32,
-    @location(8) @interpolate(flat) focus_ring: f32,
-    @location(9) @interpolate(flat) icon_layer: u32,
+    @location(7) @interpolate(flat) focus_ring: f32,
+    @location(8) @interpolate(flat) icon_layer: u32,
 };
 
 @vertex
@@ -37,8 +36,7 @@ fn vs_main(v: BubbleVertex, @builtin(instance_index) iid: u32) -> BubbleOut {
     out.view_dir = projected.view_dir;
     out.alpha = inst.alpha;
     out.hover_glow = inst.hover_glow;
-    out.rot_xy = vec2<f32>(inst.rot_x, inst.rot_y);
-    out.is_echo_shell = instances[iid].is_echo_shell;
+    out.rot_xy = inst.rot_xy;
     out.focus_ring = inst.focus_ring;
     out.icon_layer = instances[iid].icon_layer;
     return out;
@@ -110,17 +108,10 @@ fn shade_bubble(in: BubbleOut, burst: bool) -> vec4<f32> {
         }
         final_rgb = glass_base * diff * bevel_ridge + vec3<f32>(0.96, 0.99, 1.0) * highlight;
     } else {
-        var icon_col = sampled_srgb;
-        let luma = dot(icon_col, vec3<f32>(0.2126, 0.7152, 0.0722));
-        icon_col = clamp(
-            mix(vec3<f32>(luma), icon_col, scene.icon_vibrancy + in.hover_glow * 0.08),
-            vec3<f32>(0.0),
-            vec3<f32>(1.0),
-        );
-
+        var icon_col = vibrant_icon(sampled_srgb, in.hover_glow * 0.08);
         if (is_back) {
             let milky_glass = vec3<f32>(0.88, 0.92, 0.96);
-            let frost = clamp(scene.back_frost_opacity + 0.14 * r * r, 0.15, 0.96);
+            let frost = clamp(scene.back_frost_opacity + 0.14 * r2, 0.15, 0.96);
             icon_col = mix(icon_col, milky_glass, frost);
         }
 
@@ -136,8 +127,8 @@ fn shade_bubble(in: BubbleOut, burst: bool) -> vec4<f32> {
         );
         let d_spec = (p - dome_spec_center) / vec2<f32>(0.58 * spec_sz, 0.33 * spec_sz);
         let dome_glow = exp(-dot(d_spec, d_spec) * 1.85) * (1.0 - smoothstep(0.54, 0.98, r));
-        let spec_mask = mix(1.0, 0.45, in.is_echo_shell);
         if (burst) {
+            let spec_mask = 0.45;
             let glass_highlight = vec3<f32>(1.0) * (dome_glow * 0.48 * scene.specular_intensity) * spec_mask;
             let rim_catch = smoothstep(0.76, 0.99, r) * (0.15 + 0.34 * fresnel) * scene.rim_fresnel_glow;
             let glass_rim = vec3<f32>(0.92, 0.97, 1.0) * rim_catch * spec_mask;
@@ -162,9 +153,9 @@ fn shade_bubble(in: BubbleOut, burst: bool) -> vec4<f32> {
             let rim_catch = smoothstep(0.76, 0.99, r) * (0.15 + 0.34 * fresnel + in.hover_glow * 0.40) * scene.rim_fresnel_glow;
             let back_rim_spec = pow(max(0.0, dot(n, normalize(rim_light_dir + v))), 18.0) * 0.16 * scene.bottom_bounce_glow;
 
-            let glass_highlight = vec3<f32>(1.0) * (dome_crescent + clearcoat) * spec_mask;
-            let glass_bounce = bounce_tint * (bottom_bounce + back_rim_spec) * spec_mask;
-            let glass_rim = vec3<f32>(0.92, 0.97, 1.0) * rim_catch * spec_mask;
+            let glass_highlight = vec3<f32>(1.0) * (dome_crescent + clearcoat);
+            let glass_bounce = bounce_tint * (bottom_bounce + back_rim_spec);
+            let glass_rim = vec3<f32>(0.92, 0.97, 1.0) * rim_catch;
 
             final_rgb = shaded + (vec3<f32>(1.0) - shaded * 0.48) * glass_highlight + glass_bounce + glass_rim;
 
@@ -177,8 +168,7 @@ fn shade_bubble(in: BubbleOut, burst: bool) -> vec4<f32> {
     }
 
     final_rgb = clamp(final_rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-    let out_rgb = select(final_rgb, srgb_to_linear(final_rgb), scene.target_is_srgb > 0.5);
-    return vec4<f32>(out_rgb * in.alpha, in.alpha);
+    return output_color(final_rgb, in.alpha);
 }
 
 // Separate entry points keep the lighter 15-shell shading a pipeline-time choice.

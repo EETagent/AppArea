@@ -16,7 +16,31 @@ const APP_REORDER_DWELL_SECS: f64 = 0.11;
 const FOLDER_REORDER_DWELL_SECS: f64 = 0.22;
 const FOLDER_DRAG_OUT_DWELL_SECS: f64 = 0.18;
 
+fn ambient_offset(phase: f64, amount: f64) -> [f64; 2] {
+    let amplitude = amount * 3.8;
+    [
+        ((phase * 1.18).sin() * 0.68 + (phase * 0.63 + 1.4).sin() * 0.32) * amplitude,
+        ((phase * 0.96 + 0.5).cos() * 0.70 + (phase * 1.52).sin() * 0.30) * amplitude,
+    ]
+}
+
 impl BubbleBody {
+    pub(super) fn place(&mut self, pos: [f64; 2], scale: f64, scale_vel: f64) {
+        self.pos = pos;
+        self.vel = [0.0; 2];
+        self.prev_vel = [0.0; 2];
+        self.scale = scale;
+        self.scale_vel = scale_vel;
+        self.enter_alpha = 1.0;
+        self.initialized = true;
+    }
+
+    fn scale_toward(&mut self, target: f64, k: f64, damping: f64, dt: f64) {
+        let c = 2.0 * k.max(10.0).sqrt() * damping;
+        self.scale_vel += ((target - self.scale) * k - self.scale_vel * c) * dt;
+        self.scale = (self.scale + self.scale_vel * dt).max(0.05);
+    }
+
     // The tilt and squash springs respond to the change in velocity over this substep.
     fn follow(&mut self, target: [f64; 2], k: f64, c: f64, dt: f64) -> [f64; 2] {
         let acceleration = std::array::from_fn(|i| {
@@ -577,7 +601,6 @@ impl VitaPhysicsEngine {
         let tilt_strength = settings.tilt_angle_strength;
         let wobble_damp_ratio = settings.wobble_damping.clamp(0.10, 0.90);
         let hover_wobble = settings.hover_wobble_strength;
-        let ambient_amp = settings.ambient_float_amount * 3.8;
         let hover_strength = settings.hover_magnetic_strength;
         let jelly_strength = settings.jelly_squash_strength;
         let ripple_push_strength = settings.neighbor_ripple_push;
@@ -616,7 +639,7 @@ impl VitaPhysicsEngine {
                     .search
                     .visible_matches()
                     .iter()
-                    .any(|m| m.app.id == item_id)
+                    .any(|m| m.home_index == Some(idx))
             {
                 continue;
             }
@@ -638,16 +661,10 @@ impl VitaPhysicsEngine {
             };
 
             if !body.initialized {
-                body.pos = base_target;
-                body.vel = [0.0, 0.0];
-                body.prev_vel = [0.0, 0.0];
-                body.scale = 1.0;
-                body.scale_vel = 0.0;
                 body.squash = 0.0;
                 body.squash_vel = 0.0;
                 body.hover_glow = 0.0;
-                body.enter_alpha = 1.0;
-                body.initialized = true;
+                body.place(base_target, 1.0, 0.0);
             }
 
             if self.is_dismissing {
@@ -731,11 +748,8 @@ impl VitaPhysicsEngine {
 
             // 1. Multi-harmonic organic Lissajous buoyancy
             let t_phase = self.elapsed_time + body.phase_offset;
-            let float_x =
-                ((t_phase * 1.18).sin() * 0.68 + (t_phase * 0.63 + 1.4).sin() * 0.32) * ambient_amp;
-            let float_y = ((t_phase * 0.96 + 0.5).cos() * 0.70 + (t_phase * 1.52).sin() * 0.30)
-                * ambient_amp
-                * 1.18;
+            let [float_x, float_y] = ambient_offset(t_phase, settings.ambient_float_amount);
+            let float_y = float_y * 1.18;
             let breath_scale = 1.0 + (t_phase * 1.35).sin() * 0.015 * settings.ambient_float_amount;
             let idle_rock_x = (t_phase * 0.92 + 0.4).sin() * 0.036 * settings.ambient_float_amount;
             let idle_rock_y = (t_phase * 0.78 + 1.1).cos() * 0.036 * settings.ambient_float_amount;
@@ -942,11 +956,11 @@ impl VitaPhysicsEngine {
             body.squash_toward(target_squash, dt);
 
             // 7. Scale spring
-            let sk = if self.is_opening { enter_k } else { 280.0 };
-            let sc = 2.0 * sk.max(10.0).sqrt() * if self.is_opening { enter_damp } else { 0.62 };
-            let s_acc = (desired_scale - body.scale) * sk - body.scale_vel * sc;
-            body.scale_vel += s_acc * dt;
-            body.scale = (body.scale + body.scale_vel * dt).max(0.05);
+            if self.is_opening {
+                body.scale_toward(desired_scale, enter_k, enter_damp, dt);
+            } else {
+                body.scale_toward(desired_scale, 280.0, 0.62, dt);
+            }
 
             body.hover_glow += (target_hover_glow - body.hover_glow) * (dt * 13.0).min(1.0);
         }
@@ -971,7 +985,6 @@ impl VitaPhysicsEngine {
         let ang_k = 148.0_f64;
         let ang_c = 2.0 * ang_k.sqrt() * settings.wobble_damping.clamp(0.10, 0.90);
         let gyro_strength = settings.gyro_parallax_strength;
-        let ambient_amp = settings.ambient_float_amount * 3.8;
         let hover_strength = settings.hover_magnetic_strength;
         let hover_wobble = settings.hover_wobble_strength;
         let ripple_push_strength = settings.neighbor_ripple_push;
@@ -1015,13 +1028,7 @@ impl VitaPhysicsEngine {
                 continue;
             };
             if !body.initialized {
-                body.pos = base_target;
-                body.vel = [0.0, 0.0];
-                body.prev_vel = [0.0, 0.0];
-                body.scale = 0.24 + 0.76 * open_p;
-                body.scale_vel = 0.0;
-                body.enter_alpha = 1.0;
-                body.initialized = true;
+                body.place(base_target, 0.24 + 0.76 * open_p, 0.0);
             }
 
             if drag_id == Some(app_id) {
@@ -1031,13 +1038,9 @@ impl VitaPhysicsEngine {
             }
 
             let t_phase = self.elapsed_time + body.phase_offset;
-            let float_x = ((t_phase * 1.18).sin() * 0.68 + (t_phase * 0.63 + 1.4).sin() * 0.32)
-                * ambient_amp
-                * open_p;
-            let float_y = ((t_phase * 0.96 + 0.5).cos() * 0.70 + (t_phase * 1.52).sin() * 0.30)
-                * ambient_amp
-                * 1.15
-                * open_p;
+            let [float_x, float_y] = ambient_offset(t_phase, settings.ambient_float_amount);
+            let float_x = float_x * open_p;
+            let float_y = float_y * 1.15 * open_p;
             let breath_scale =
                 1.0 + (t_phase * 1.35).sin() * 0.014 * settings.ambient_float_amount * open_p;
 
@@ -1109,11 +1112,7 @@ impl VitaPhysicsEngine {
             body.rot_z *= (1.0 - dt * 10.0).max(0.0);
             body.squash_toward(0.0, dt);
 
-            let sk = 290.0_f64;
-            let sc = 2.0 * sk.sqrt() * 0.72;
-            let s_acc = (target_scale - body.scale) * sk - body.scale_vel * sc;
-            body.scale_vel += s_acc * dt;
-            body.scale = (body.scale + body.scale_vel * dt).max(0.05);
+            body.scale_toward(target_scale, 290.0, 0.72, dt);
             body.hover_glow += (target_hover_glow - body.hover_glow) * (dt * 13.0).min(1.0);
         }
     }
@@ -1127,8 +1126,8 @@ impl VitaPhysicsEngine {
             if self.search.progress > 0.002 {
                 let k = 280.0_f64;
                 let c = 2.0 * k.sqrt() * 0.82;
-                for i in 0..self.search.matches.len() {
-                    let Some(fid) = self.search.matches[i].folder_id.as_deref() else {
+                for m in self.search.visible_matches() {
+                    let Some(fid) = m.folder_id.as_deref() else {
                         continue;
                     };
                     let origin = self
@@ -1136,7 +1135,7 @@ impl VitaPhysicsEngine {
                         .get(fid)
                         .filter(|b| b.initialized)
                         .map(|b| b.pos);
-                    let app_id = self.search.matches[i].app.id.as_str();
+                    let app_id = m.app.id.as_str();
                     if let (Some(target), Some(body)) = (origin, self.bodies.get_mut(app_id)) {
                         body.follow(target, k, c, dt);
                         body.scale += (0.35 - body.scale) * (dt * 10.0).min(1.0);
@@ -1153,7 +1152,6 @@ impl VitaPhysicsEngine {
         let ang_k = 148.0_f64;
         let ang_c = 2.0 * ang_k.sqrt() * settings.wobble_damping.clamp(0.10, 0.90);
         let gyro_strength = settings.gyro_parallax_strength;
-        let ambient_amp = settings.ambient_float_amount * 3.8;
         let hover_strength = settings.hover_magnetic_strength;
         let hover_wobble = settings.hover_wobble_strength;
         let ripple_push_strength = settings.neighbor_ripple_push;
@@ -1165,8 +1163,8 @@ impl VitaPhysicsEngine {
             .filter(|_| self.hover_enabled)
             .and_then(|id| self.bodies.get(id).map(|b| (id, b.pos)));
 
-        for slot in 0..vis_len {
-            let app_id = self.search.matches[slot].app.id.as_str();
+        for (slot, m) in self.search.visible_matches().iter().enumerate() {
+            let app_id = m.app.id.as_str();
             let (_, _, slot_pos) = sm.slot_position(slot, vis_len, metrics);
             let base_target = [
                 slot_pos.x - self.gyro_smooth[0] * 10.0 * gyro_strength,
@@ -1176,21 +1174,12 @@ impl VitaPhysicsEngine {
                 continue;
             };
             if !body.initialized {
-                body.pos = base_target;
-                body.vel = [0.0, 0.0];
-                body.prev_vel = [0.0, 0.0];
-                body.scale = 1.0;
-                body.scale_vel = 0.0;
-                body.enter_alpha = 1.0;
-                body.initialized = true;
+                body.place(base_target, 1.0, 0.0);
             }
 
             let t_phase = self.elapsed_time + body.phase_offset;
-            let float_x =
-                ((t_phase * 1.18).sin() * 0.68 + (t_phase * 0.63 + 1.4).sin() * 0.32) * ambient_amp;
-            let float_y = ((t_phase * 0.96 + 0.5).cos() * 0.70 + (t_phase * 1.52).sin() * 0.30)
-                * ambient_amp
-                * 1.18;
+            let [float_x, float_y] = ambient_offset(t_phase, settings.ambient_float_amount);
+            let float_y = float_y * 1.18;
             let breath_scale = 1.0 + (t_phase * 1.35).sin() * 0.015 * settings.ambient_float_amount;
             let mut hover_offset = [0.0, 0.0];
             let mut target_scale = breath_scale;
@@ -1266,11 +1255,7 @@ impl VitaPhysicsEngine {
                 .clamp(-0.14, 0.16))
                 * jelly_strength;
             body.squash_toward(stretch, dt);
-            let sk = 290.0_f64;
-            let s_acc =
-                (target_scale - body.scale) * sk - body.scale_vel * (2.0 * sk.sqrt() * 0.68);
-            body.scale_vel += s_acc * dt;
-            body.scale = (body.scale + body.scale_vel * dt).max(0.05);
+            body.scale_toward(target_scale, 290.0, 0.68, dt);
             body.enter_alpha = 1.0;
             body.hover_glow += (target_hover_glow - body.hover_glow) * (dt * 13.0).min(1.0);
         }

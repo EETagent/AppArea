@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 
 use crate::config::settings::{MAX_CUSTOM_GRID_ROWS, VitaSettings};
-use crate::config::{AppEntry, GridItem};
+use crate::config::{AppEntry, FolderEntry, GridItem};
 use crate::engine::layout::{FocusDir, Point2, Rect2, Size2, VitaGridMetrics};
 use crate::engine::physics::BubbleRenderState;
 
@@ -17,6 +17,8 @@ pub enum SearchKey {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchMatch {
+    /// Top-level grid position, absent for folder members. Rescans wait until search closes.
+    pub home_index: Option<usize>,
     pub app: AppEntry,
     pub folder_id: Option<String>,
     pub folder_name: Option<String>,
@@ -129,6 +131,13 @@ impl SearchState {
     }
 
     pub fn recompute(&mut self, items: &[GridItem], settings: &VitaSettings) {
+        struct Candidate<'a> {
+            score: i32,
+            item_index: usize,
+            app: &'a AppEntry,
+            folder: Option<&'a FolderEntry>,
+        }
+
         self.matches.clear();
         self.total_matches = 0;
         let tokens = tokenize_query(&self.query);
@@ -138,91 +147,53 @@ impl SearchState {
         }
 
         let mut scratch = FuzzyScratch::default();
-        let mut scored: Vec<(i32, usize, Option<usize>)> = Vec::new();
-
-        for (item_idx, item) in items.iter().enumerate() {
-            match item {
-                GridItem::App(app) => {
-                    if let Some(score) = scratch.score_app(&tokens, app, settings) {
-                        scored.push((score + 10_000, item_idx, None));
-                    }
-                }
-                GridItem::Folder(folder) if settings.search_include_folders => {
-                    let folder_score = settings
-                        .search_match_folder_names
-                        .then(|| scratch.score_tokens(&tokens, &folder.name))
-                        .flatten();
-                    for (member_idx, app) in folder.apps.iter().enumerate() {
-                        let app_score = scratch.score_app(&tokens, app, settings);
-                        let combined = match (app_score, folder_score) {
-                            (Some(a), Some(f)) => Some(a + 10_000 + (f / 8).max(0)),
-                            (Some(a), None) => Some(a + 10_000),
-                            (None, Some(f)) => Some(f),
-                            (None, None) => None,
-                        };
-                        if let Some(score) = combined {
-                            scored.push((score, item_idx, Some(member_idx)));
-                        }
-                    }
-                }
-                GridItem::Folder(_) => {}
+        let mut scored = Vec::new();
+        for (item_index, item) in items.iter().enumerate() {
+            let folder = item.as_folder();
+            if folder.is_some() && !settings.search_include_folders {
+                continue;
             }
-        }
-
-        self.total_matches = scored.len();
-        if scored.is_empty() {
-            self.focused_idx = None;
-            return;
-        }
-
-        // Sort lightweight index tuples with zero heap allocations, then clone only 1 page of apps.
-        scored.sort_unstable_by(|a, b| {
-            b.0.cmp(&a.0).then_with(|| {
-                let Some(app_a) = resolve_app(items, a.1, a.2) else {
-                    return Ordering::Equal;
+            let folder_score = folder
+                .filter(|_| settings.search_match_folder_names)
+                .and_then(|f| scratch.score_tokens(&tokens, &f.name));
+            for app in item.apps() {
+                let score = match (scratch.score_app(&tokens, app, settings), folder_score) {
+                    (Some(a), Some(f)) => a + 10_000 + (f / 8).max(0),
+                    (Some(a), None) => a + 10_000,
+                    (None, Some(f)) => f,
+                    (None, None) => continue,
                 };
-                let Some(app_b) = resolve_app(items, b.1, b.2) else {
-                    return Ordering::Equal;
-                };
-                cmp_folded(&app_a.name, &app_b.name).then_with(|| app_a.id.cmp(&app_b.id))
-            })
-        });
-
-        let per_page = settings.grid_spec().items_per_page().max(1);
-        for &(score, item_idx, member_idx) in scored.iter().take(per_page) {
-            match (&items[item_idx], member_idx) {
-                (GridItem::App(app), None) => self.matches.push(SearchMatch {
-                    app: app.clone(),
-                    folder_id: None,
-                    folder_name: None,
+                scored.push(Candidate {
                     score,
-                }),
-                (GridItem::Folder(folder), Some(m_idx)) => {
-                    if let Some(app) = folder.apps.get(m_idx) {
-                        self.matches.push(SearchMatch {
-                            app: app.clone(),
-                            folder_id: Some(folder.id.clone()),
-                            folder_name: Some(folder.name.clone()),
-                            score,
-                        });
-                    }
-                }
-                _ => {}
+                    item_index,
+                    app,
+                    folder,
+                });
             }
         }
-        self.focused_idx = (!self.matches.is_empty()).then_some(0);
-    }
-}
 
-fn resolve_app(
-    items: &[GridItem],
-    item_idx: usize,
-    member_idx: Option<usize>,
-) -> Option<&AppEntry> {
-    match (items.get(item_idx)?, member_idx) {
-        (GridItem::App(app), None) => Some(app),
-        (GridItem::Folder(folder), Some(m_idx)) => folder.apps.get(m_idx),
-        _ => None,
+        // Partition before sorting so overflow only costs a linear scan.
+        self.total_matches = scored.len();
+        let rank = |a: &Candidate<'_>, b: &Candidate<'_>| {
+            b.score
+                .cmp(&a.score)
+                .then_with(|| cmp_folded(&a.app.name, &b.app.name))
+                .then_with(|| a.app.id.cmp(&b.app.id))
+        };
+        let limit = settings.grid_spec().items_per_page();
+        if scored.len() > limit {
+            scored.select_nth_unstable_by(limit, rank);
+            scored.truncate(limit);
+        }
+        scored.sort_unstable_by(rank);
+        self.matches.extend(scored.into_iter().map(|m| SearchMatch {
+            home_index: m.folder.is_none().then_some(m.item_index),
+            app: m.app.clone(),
+            folder_id: m.folder.map(|f| f.id.clone()),
+            folder_name: m.folder.map(|f| f.name.clone()),
+            score: m.score,
+        }));
+        self.focused_idx = (!self.matches.is_empty()).then_some(0);
     }
 }
 
@@ -462,6 +433,18 @@ impl FuzzyScratch {
             return None;
         }
 
+        // A single character needs only the first row of the scoring recurrence.
+        if m == 1 {
+            let best = self
+                .folded
+                .iter()
+                .enumerate()
+                .filter(|&(_, ch)| *ch == token[0])
+                .map(|(j, _)| char_bonus(&self.orig, j) - j as i32)
+                .max()?;
+            return Some(self.finish_score(token, best));
+        }
+
         // Linear subsequence fast-reject avoids touching DP buffers on non-matches.
         let mut ti = 0usize;
         for &c in &self.folded {
@@ -537,16 +520,17 @@ impl FuzzyScratch {
             std::mem::swap(&mut self.prev_run, &mut self.curr_run);
         }
 
-        let mut best = self.prev.iter().copied().max().unwrap_or(NEG_INF);
-        if best <= NEG_INF {
-            return None;
-        }
-        if self.folded.as_slice() == token {
+        let best = self.prev.iter().copied().max()?;
+        (best > NEG_INF).then(|| self.finish_score(token, best))
+    }
+
+    fn finish_score(&self, token: &[char], mut best: i32) -> i32 {
+        if self.folded == token {
             best += 50;
         } else if self.folded.starts_with(token) {
             best += 25;
         }
-        Some(best - (n as i32) / 2)
+        best - self.folded.len() as i32 / 2
     }
 }
 
@@ -569,6 +553,9 @@ fn is_word_boundary(orig: &[char], idx: usize) -> bool {
 }
 
 fn fold_char(ch: char) -> char {
+    if ch.is_ascii() {
+        return ch.to_ascii_lowercase();
+    }
     let lower = ch.to_lowercase().next().unwrap_or(ch);
     match lower {
         'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'ā' => 'a',
@@ -592,7 +579,6 @@ fn fold_char(ch: char) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::FolderEntry;
 
     fn mk_app(id: &str, name: &str) -> AppEntry {
         AppEntry {
@@ -610,6 +596,10 @@ mod tests {
 
     #[test]
     fn fuzzy_ranks_prefix_word_boundary_and_diacritics() {
+        assert_eq!(fuzzy_score("c", "Č"), Some(84));
+        assert_eq!(fuzzy_score("c", "A Č"), Some(25));
+        assert_eq!(fuzzy_score("c", "Čaj"), Some(58));
+        assert_eq!(fuzzy_score("c", "Tea"), None);
         let s_exact = fuzzy_score("nastaveni", "Nastavení").expect("diacritic fold match");
         let s_prefix = fuzzy_score("des", "Desktop").expect("prefix match");
         let s_word = fuzzy_score("des", "Affinity Designer").expect("word boundary match");
@@ -703,13 +693,18 @@ mod tests {
 
         // Overflow tracks total matches beyond 1 page while materializing only 1 page
         let many: Vec<GridItem> = (0..30)
-            .map(|i| GridItem::App(mk_app(&format!("app.{i}"), &format!("Alpha {i}"))))
+            .rev()
+            .map(|i| GridItem::App(mk_app(&format!("app.{i:02}"), "Alpha")))
             .collect();
         st.query = "alpha".to_owned();
         st.recompute(&many, &VitaSettings::default());
         assert_eq!(st.matches.len(), 22);
         assert_eq!(st.total_matches, 30);
         assert_eq!(st.overflow_count(), 8);
+        for (rank, m) in st.matches.iter().enumerate() {
+            assert_eq!(m.app.id, format!("app.{rank:02}"));
+            assert_eq!(m.home_index, Some(29 - rank));
+        }
     }
 
     #[test]

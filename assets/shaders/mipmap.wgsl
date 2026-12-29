@@ -14,20 +14,8 @@ struct BlitOut {
 
 @vertex
 fn vs_main(@builtin(vertex_index) vid: u32) -> BlitOut {
-    var pos = array<vec2<f32>, 3>(
-        vec2<f32>(-1.0, -1.0),
-        vec2<f32>( 3.0, -1.0),
-        vec2<f32>(-1.0,  3.0),
-    );
-    var uvs = array<vec2<f32>, 3>(
-        vec2<f32>(0.0,  1.0),
-        vec2<f32>(2.0,  1.0),
-        vec2<f32>(0.0, -1.0),
-    );
-    var out: BlitOut;
-    out.position = vec4<f32>(pos[vid], 0.0, 1.0);
-    out.uv = uvs[vid];
-    return out;
+    let uv = vec2<f32>(f32((vid << 1u) & 2u), f32(vid & 2u));
+    return BlitOut(vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0), vec2<f32>(uv.x, 1.0 - uv.y));
 }
 
 @fragment

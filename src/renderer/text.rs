@@ -85,28 +85,34 @@ impl LabelRenderer {
     ) -> f32 {
         let font_key = (font_size_px * 10.0).round() as u32;
         let max_w_key = max_width_px.round() as u32;
-        let needs_build = self.buffers.get(key).is_none_or(|cached| {
-            cached.text != text
-                || cached.font_key != font_key
-                || cached.max_w_key != max_w_key
-                || cached.bold != bold
-        });
-        if needs_build {
-            let entry = build_truncated_label_buffer(
-                &mut self.font_system,
-                text,
-                font_size_px,
-                max_width_px,
+        if let Some(cached) = self.buffers.get(key)
+            && cached.text == text
+            && cached.font_key == font_key
+            && cached.max_w_key == max_w_key
+            && cached.bold == bold
+        {
+            return cached.measured_width_px;
+        }
+
+        let (buffer, measured_width_px) = truncated_line(
+            &mut self.font_system,
+            text,
+            font_size_px,
+            max_width_px,
+            bold,
+        );
+        self.buffers.insert(
+            key.to_owned(),
+            CachedLabelBuffer {
+                text: text.to_owned(),
                 font_key,
                 max_w_key,
                 bold,
-            );
-            let width = entry.measured_width_px;
-            self.buffers.insert(key.to_owned(), entry);
-            width
-        } else {
-            self.buffers.get(key).map_or(0.0, |c| c.measured_width_px)
-        }
+                buffer,
+                measured_width_px,
+            },
+        );
+        measured_width_px
     }
 
     /// Measures `(full_text_width_px, prefix_width_px)` for exact inline title-bar caret placement.
@@ -121,8 +127,11 @@ impl LabelRenderer {
         if caret_char_idx == 0 {
             return (full_w, 0.0);
         }
-        let prefix: String = text.chars().take(caret_char_idx).collect();
-        let (_, pref_w) = measure_single_line(&mut self.font_system, &prefix, font_size_px, bold);
+        let Some((end, _)) = text.char_indices().nth(caret_char_idx) else {
+            return (full_w, full_w);
+        };
+        let (_, pref_w) =
+            measure_single_line(&mut self.font_system, &text[..end], font_size_px, bold);
         (full_w, pref_w)
     }
 
@@ -146,81 +155,58 @@ impl LabelRenderer {
             self.buffers.clear();
         }
 
-        // Ensure every visible label is shaped & ellipsis-truncated cleanly to fit `max_width_px`
-        for req in requests {
-            let _ = self.cached_line_width(
-                req.app_id.as_ref(),
-                req.text.as_ref(),
+        let visible = requests.iter().filter(|req| req.alpha > 0.01);
+        for req in visible.clone() {
+            self.cached_line_width(
+                &req.app_id,
+                &req.text,
                 req.font_size_px,
                 req.max_width_px,
                 req.bold,
             );
         }
 
-        // Assemble dual-layer soft dark drop shadows + crisp foreground text areas
-        let mut areas: Vec<TextArea<'_>> = Vec::with_capacity(requests.len() * 3);
-        let max_x = width_px as i32;
-        let max_y = height_px as i32;
-
-        for req in requests {
-            if req.alpha <= 0.01 {
-                continue;
-            }
-            let Some(cached) = self.buffers.get(req.app_id.as_ref()) else {
-                continue;
-            };
-            let left = if req.left_aligned {
-                req.center_x_px
-            } else {
-                req.center_x_px - cached.measured_width_px * 0.5
-            };
-            let top = req.top_y_px;
-            let bounds = TextBounds {
-                left: 0,
-                top: 0,
-                right: max_x,
-                bottom: max_y,
-            };
-
-            if req.shadow_strength > 0.05 {
-                let s = req.scale_factor.max(1.0);
-                // Layer 1: broader soft drop shadow
-                let soft_a =
-                    ((req.alpha * 0.48 * req.shadow_strength).clamp(0.0, 0.85) * 255.0) as u8;
-                areas.push(TextArea {
+        // Stream each pair of shadows and its foreground directly into glyphon.
+        let bounds = TextBounds {
+            left: 0,
+            top: 0,
+            right: width_px as i32,
+            bottom: height_px as i32,
+        };
+        let areas = visible
+            .filter_map(|req| Some((req, self.buffers.get(req.app_id.as_ref())?)))
+            .flat_map(|(req, cached)| {
+                let left = if req.left_aligned {
+                    req.center_x_px
+                } else {
+                    req.center_x_px - cached.measured_width_px * 0.5
+                };
+                let area = |offset: f32, [r, g, b]: [u8; 3], alpha: f32| TextArea {
                     buffer: &cached.buffer,
                     left,
-                    top: top + 1.4 * s,
+                    top: req.top_y_px + offset * req.scale_factor.max(1.0),
                     scale: 1.0,
                     bounds,
-                    default_color: Color::rgba(0, 6, 18, soft_a),
+                    default_color: Color::rgba(r, g, b, (alpha * 255.0) as u8),
                     custom_glyphs: &[],
-                });
-                // Layer 2: tight crisp contrast halo behind glyphs for bright silk waves
-                let tight_a =
-                    ((req.alpha * 0.62 * req.shadow_strength).clamp(0.0, 0.90) * 255.0) as u8;
-                areas.push(TextArea {
-                    buffer: &cached.buffer,
-                    left,
-                    top: top + 0.6 * s,
-                    scale: 1.0,
-                    bounds,
-                    default_color: Color::rgba(0, 4, 12, tight_a),
-                    custom_glyphs: &[],
-                });
-            }
-
-            let fg_a = (req.alpha.clamp(0.0, 1.0) * 255.0) as u8;
-            areas.push(TextArea {
-                buffer: &cached.buffer,
-                left,
-                top,
-                scale: 1.0,
-                bounds,
-                default_color: Color::rgba(req.color[0], req.color[1], req.color[2], fg_a),
-                custom_glyphs: &[],
+                };
+                let shadow = |offset, color, weight: f32, cap| {
+                    (req.shadow_strength > 0.05).then(|| {
+                        area(
+                            offset,
+                            color,
+                            (req.alpha * weight * req.shadow_strength).clamp(0.0, cap),
+                        )
+                    })
+                };
+                [
+                    shadow(1.4, [0, 6, 18], 0.48, 0.85),
+                    shadow(0.6, [0, 4, 12], 0.62, 0.90),
+                    Some(area(0.0, req.color, req.alpha.clamp(0.0, 1.0))),
+                ]
+                .into_iter()
+                .flatten()
             });
-        }
 
         self.text_renderer
             .prepare(
@@ -269,52 +255,51 @@ fn measure_single_line(
     (buffer, width)
 }
 
-fn build_truncated_label_buffer(
+fn truncated_line(
     font_system: &mut FontSystem,
     text: &str,
     font_size_px: f32,
     max_width_px: f32,
-    font_key: u32,
-    max_w_key: u32,
     bold: bool,
-) -> CachedLabelBuffer {
-    let (buf, width) = measure_single_line(font_system, text, font_size_px, bold);
-    if width <= max_width_px || text.chars().count() <= 2 {
-        return CachedLabelBuffer {
-            text: text.to_owned(),
-            font_key,
-            max_w_key,
-            bold,
-            buffer: buf,
-            measured_width_px: width,
-        };
+) -> (Buffer, f32) {
+    let mut measure = |s: &str| measure_single_line(font_system, s, font_size_px, bold);
+    let mut best = measure(text);
+    if best.1 <= max_width_px || text.chars().nth(2).is_none() {
+        return best;
     }
 
-    // Binary search character boundary fitting `prefix + "…"` within `max_width_px`
-    let chars: Vec<char> = text.chars().collect();
-    let mut lo = 1usize;
-    let mut hi = chars.len().saturating_sub(1);
-    let mut best_str = format!("{}…", chars[0]);
-
+    // Keep the longest fitting shaped prefix, showing at least one character.
+    let mut candidate = String::with_capacity(text.len() + '…'.len_utf8());
+    let mut lo = 1;
+    let mut hi = text.chars().count() - 1;
     while lo <= hi {
-        let mid = lo + (hi - lo) / 2;
-        let candidate: String = chars[..mid].iter().collect::<String>() + "…";
-        let (_, w) = measure_single_line(font_system, &candidate, font_size_px, bold);
-        if w <= max_width_px {
-            best_str = candidate;
+        let mid = usize::midpoint(lo, hi);
+        candidate.clear();
+        candidate.extend(text.chars().take(mid));
+        candidate.push('…');
+        let line = measure(&candidate);
+        if line.1 <= max_width_px || mid == 1 {
+            best = line;
             lo = mid + 1;
         } else {
             hi = mid - 1;
         }
     }
+    best
+}
 
-    let (final_buf, final_w) = measure_single_line(font_system, &best_str, font_size_px, bold);
-    CachedLabelBuffer {
-        text: text.to_owned(),
-        font_key,
-        max_w_key,
-        bold,
-        buffer: final_buf,
-        measured_width_px: final_w,
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncation_keeps_a_unicode_prefix_even_at_tiny_widths() {
+        let mut fonts = FontSystem::new();
+        let text = "Česká klávesnice";
+        let (_, width) = measure_single_line(&mut fonts, "Čes…", 16.0, false);
+        for (limit, expected) in [(0.0, "Č…"), (width, "Čes…"), (4096.0, text)] {
+            let (line, _) = truncated_line(&mut fonts, text, 16.0, limit, false);
+            assert_eq!(line.layout_runs().next().unwrap().text, expected);
+        }
     }
 }

@@ -59,8 +59,8 @@ impl VitaPhysicsEngine {
         let viewport = metrics.viewport_size;
         let screen_center = Point2::new(viewport.width * 0.5, viewport.height * 0.5);
 
-        let mut home_app_bubbles =
-            Vec::with_capacity(self.items.len().min(3 * metrics.grid.items_per_page()));
+        let per_page = metrics.grid.items_per_page();
+        let mut home_app_bubbles = Vec::new();
         let mut home_folder_bubbles = Vec::new();
 
         let mut other_fade = 1.0_f32;
@@ -95,11 +95,19 @@ impl VitaPhysicsEngine {
         let mut launching_rendered = false;
 
         if home_folder_fade > 0.002 || (search_p <= 0.002 && self.launch_state.is_some()) {
-            for (idx, item) in self.items.iter().enumerate() {
-                let geom = metrics.geometry(idx);
+            // A launch may originate on any page, including a distant search result.
+            let indices = if self.launch_state.is_some() {
+                0..self.items.len()
+            } else {
+                self.nearby_items(metrics)
+            };
+            home_app_bubbles.reserve(indices.len().min(3 * per_page));
+            for idx in indices {
+                let item = &self.items[idx];
+                let page = idx / per_page;
                 let item_id = item.id();
 
-                if search_p > 0.002 && search_visible.iter().any(|m| m.app.id == item_id) {
+                if search_p > 0.002 && search_visible.iter().any(|m| m.home_index == Some(idx)) {
                     continue;
                 }
 
@@ -107,7 +115,7 @@ impl VitaPhysicsEngine {
                     if let Some(state) = build_launching_bubble_state(
                         item_id,
                         idx,
-                        geom.page,
+                        page,
                         launch,
                         screen_center,
                         metrics,
@@ -119,7 +127,7 @@ impl VitaPhysicsEngine {
                     continue;
                 }
 
-                let page_delta = geom.page as f64 - self.scroll_offset;
+                let page_delta = page as f64 - self.scroll_offset;
                 if page_delta.abs() > 1.40 || other_fade <= 0.002 || home_folder_fade <= 0.002 {
                     continue;
                 }
@@ -146,10 +154,11 @@ impl VitaPhysicsEngine {
 
                 let raw_pos = match body {
                     Some(b) if b.initialized => Point2::new(b.pos[0], b.pos[1]),
-                    _ => Point2::new(
-                        geom.position.x,
-                        geom.position.y + page_delta * metrics.page_pitch(),
-                    ),
+                    _ => {
+                        let mut pos = metrics.geometry(idx).position;
+                        pos.y += page_delta * metrics.page_pitch();
+                        pos
+                    }
                 };
                 let pos = Point2::new(raw_pos.x + other_slide_left_x, raw_pos.y);
 
@@ -205,7 +214,7 @@ impl VitaPhysicsEngine {
                     app_id: item_id,
                     name: item.name(),
                     global_index: idx,
-                    page: geom.page,
+                    page,
                     screen_center: pos,
                     radius: metrics.bubble_radius,
                     alpha,
@@ -361,14 +370,9 @@ impl VitaPhysicsEngine {
 
                 // Top-level apps already on the visible home page stay continuously opaque across
                 // search enter/exit transitions so they glide cleanly without fading out & popping.
-                let on_current_home = m.folder_id.is_none()
-                    && self
-                        .items
-                        .iter()
-                        .position(|it| it.id() == m.app.id)
-                        .is_some_and(|idx| {
-                            (metrics.geometry(idx).page as f64 - self.scroll_offset).abs() <= 0.65
-                        });
+                let on_current_home = m.home_index.is_some_and(|idx| {
+                    ((idx / per_page) as f64 - self.scroll_offset).abs() <= 0.65
+                });
                 let item_alpha = if on_current_home {
                     other_fade
                 } else {
@@ -384,11 +388,7 @@ impl VitaPhysicsEngine {
                 };
                 let pos = Point2::new(raw_pos.x + other_slide_left_x, raw_pos.y);
                 let label_a = if settings.show_labels {
-                    if on_current_home {
-                        other_fade
-                    } else {
-                        search_eased * other_fade
-                    }
+                    item_alpha
                 } else {
                     0.0
                 };

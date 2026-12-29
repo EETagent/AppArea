@@ -2,7 +2,9 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crossbeam_channel::{Receiver, bounded};
-use notify::{Config, Event, EventKindMask, RecommendedWatcher, RecursiveMode, WatchedPath, Watcher};
+use notify::{
+    Config, Event, EventKindMask, RecommendedWatcher, RecursiveMode, WatchedPath, Watcher,
+};
 use tracing::warn;
 
 /// Owned by the I/O worker. Native callbacks only signal that the library may be dirty.
@@ -12,18 +14,22 @@ pub(crate) struct AppWatcher {
 }
 
 impl AppWatcher {
-    pub fn start(roots: Vec<PathBuf>) -> Option<Self> {
+    pub fn start(roots: &[PathBuf]) -> Option<Self> {
         if roots.is_empty() {
             return None;
         }
         let (tx, changes) = bounded(1);
-        let filter = roots.clone();
+        let filter = roots.to_vec();
         let config = Config::default().with_event_kinds(EventKindMask::CORE);
         let watcher = RecommendedWatcher::new(
             move |result: notify::Result<Event>| {
                 match result {
-                    Ok(event) if !event.need_rescan()
-                        && !event.paths.iter().any(|path| relevant(path, &filter)) => return,
+                    Ok(event)
+                        if !event.need_rescan()
+                            && !event.paths.iter().any(|path| relevant(path, &filter)) =>
+                    {
+                        return;
+                    }
                     Err(error) => warn!("App folder watch error: {error}"),
                     Ok(_) => {}
                 }
@@ -34,7 +40,7 @@ impl AppWatcher {
         .inspect_err(|error| warn!("Cannot start app folder watcher: {error}"))
         .ok()?;
         let mut this = Self { watcher, changes };
-        this.refresh(&roots);
+        this.refresh(roots);
         Some(this)
     }
 
@@ -69,7 +75,8 @@ fn relevant(path: &Path, roots: &[PathBuf]) -> bool {
     roots.iter().any(|root| {
         if path.starts_with(root) {
             // kqueue reports the directory itself. Windows may move a whole shortcut tree.
-            return !cfg!(target_os = "linux") || path == root
+            return !cfg!(target_os = "linux")
+                || path == root
                 || path.extension().is_some_and(|ext| ext == "desktop");
         }
         // Ignore unrelated siblings while watching for a missing directory.
@@ -87,7 +94,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join("Applications");
         let roots = vec![root.clone()];
-        let mut watcher = AppWatcher::start(roots.clone()).unwrap();
+        let mut watcher = AppWatcher::start(&roots).unwrap();
         let timeout = Duration::from_secs(3);
 
         fs::create_dir(&root).unwrap();
@@ -104,7 +111,7 @@ mod tests {
 
     #[test]
     fn mock_and_unrelated_paths_are_ignored() {
-        assert!(AppWatcher::start(Vec::new()).is_none());
+        assert!(AppWatcher::start(&[]).is_none());
         let root = PathBuf::from("home/Applications");
         assert!(!relevant(Path::new("home/Documents"), &[root]));
     }

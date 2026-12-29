@@ -21,10 +21,6 @@ struct WaveUniforms {
     glow_color: vec4<f32>,
     bottom_color: vec4<f32>,
     ribbon_tint: vec4<f32>,
-    target_is_srgb: f32,
-    _pad0: f32,
-    _pad1: f32,
-    _pad2: f32,
 };
 
 @group(0) @binding(0)
@@ -49,14 +45,10 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> FullscreenOut {
     return out;
 }
 
-fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
-    let clamped = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
-    let low = clamped / 12.92;
-    let high = pow((clamped + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
-    return select(low, high, clamped > vec3<f32>(0.04045));
-}
-
 fn apply_hue_sat_bright(col: vec3<f32>, hue_rad: f32, sat: f32, bright: f32) -> vec3<f32> {
+    if (hue_rad == 0.0 && sat == 1.0 && bright == 1.0) {
+        return saturate(col);
+    }
     let k = vec3<f32>(0.57735027);
     let cos_a = cos(hue_rad);
     let sin_a = sin(hue_rad);
@@ -91,6 +83,10 @@ fn evaluate_silk_ribbon(
     drape_falloff: f32,
     phase_offset: f32,
 ) -> vec2<f32> {
+    // Above the highest crest plus mist, only an edge tail below exp(-25) remains.
+    if (y >= base_height + 0.092 * amp + 0.18) {
+        return vec2<f32>(0.0);
+    }
     let h = base_height
         + sin(x * freq_a + t * speed_a + phase_offset) * (0.048 * amp)
         + sin(x * freq_b - t * speed_b + phase_offset * 1.7) * (0.026 * amp)
@@ -141,10 +137,6 @@ fn evaluate_floating_motes(uv: vec2<f32>, aspect: f32, t: f32, scroll_offset: f3
 
 @fragment
 fn fs_main(in: FullscreenOut) -> @location(0) vec4<f32> {
-    if (u.bg_alpha <= 0.001) {
-        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
-    }
-
     let uv = in.uv;
     let t = u.time * u.wave_speed;
 
@@ -193,7 +185,7 @@ fn fs_main(in: FullscreenOut) -> @location(0) vec4<f32> {
     col += u.ribbon_tint.rgb * (ribbon_edges * 0.45 * u.wave_glow);
 
     // 3. Floating bokeh sparkle motes
-    if (u.motes_intensity > 0.01) {
+    if (u.motes_intensity > 0.01 && uv.y > 0.02 && uv.y < 0.95) {
         let aspect = u.viewport_size.x / max(1.0, u.viewport_size.y);
         let motes = evaluate_floating_motes(
             uv,
@@ -214,6 +206,5 @@ fn fs_main(in: FullscreenOut) -> @location(0) vec4<f32> {
     let dither = (hash12(in.position.xy) - 0.5) / 255.0;
     col = clamp(col + vec3<f32>(dither), vec3<f32>(0.0), vec3<f32>(1.0));
 
-    let out_rgb = select(col, srgb_to_linear(col), u.target_is_srgb > 0.5);
-    return vec4<f32>(out_rgb * u.bg_alpha, u.bg_alpha);
+    return output_color(col, u.bg_alpha);
 }

@@ -653,7 +653,7 @@ impl VitaPhysicsEngine {
         self.search.recompute(&self.items, settings);
         let metrics = VitaGridMetrics::new(viewport, settings);
         let sm = SearchViewMetrics::new(viewport, &metrics);
-        let visible = self.search.visible_matches().to_vec();
+        let visible = self.search.visible_matches();
         let vis_len = visible.len();
         for (slot, m) in visible.iter().enumerate() {
             let (_, _, pos) = sm.slot_position(slot, vis_len, &metrics);
@@ -661,20 +661,14 @@ impl VitaPhysicsEngine {
                 .bodies
                 .entry(m.app.id.clone())
                 .or_insert_with(|| Self::make_fresh_body(slot + 200));
-            body.pos = [pos.x, pos.y];
-            body.vel = [0.0, 0.0];
-            body.prev_vel = [0.0, 0.0];
-            body.scale = 1.0;
-            body.scale_vel = 0.0;
+            body.place([pos.x, pos.y], 1.0, 0.0);
             body.squash = 0.0;
             body.squash_vel = 0.0;
             body.hover_glow = 0.0;
             body.rot_x = 0.0;
             body.rot_y = 0.0;
             body.rot_z = 0.0;
-            body.enter_alpha = 1.0;
             body.dismiss_alpha = 1.0;
-            body.initialized = true;
         }
     }
 
@@ -694,11 +688,7 @@ impl VitaPhysicsEngine {
             self.scroll_velocity = 0.0;
             HashSet::new()
         } else {
-            self.search
-                .visible_matches()
-                .iter()
-                .map(|m| m.app.id.clone())
-                .collect()
+            self.search.matches.drain(..).map(|m| m.app.id).collect()
         };
 
         self.search.recompute(&self.items, settings);
@@ -725,21 +715,9 @@ impl VitaPhysicsEngine {
                 || body.pos[1] < -metrics.bubble_radius * 2.0
                 || body.pos[1] > viewport.height + metrics.bubble_radius * 2.0;
             if let Some(origin) = folder_origin {
-                body.pos = [origin.x, origin.y];
-                body.vel = [0.0, 0.0];
-                body.prev_vel = [0.0, 0.0];
-                body.scale = 0.32;
-                body.scale_vel = 2.6;
-                body.enter_alpha = 1.0;
-                body.initialized = true;
+                body.place([origin.x, origin.y], 0.32, 2.6);
             } else if offscreen || m.folder_id.is_some() {
-                body.pos = [target_pos.x, target_pos.y + 22.0];
-                body.vel = [0.0, 0.0];
-                body.prev_vel = [0.0, 0.0];
-                body.scale = 0.56;
-                body.scale_vel = 2.4;
-                body.enter_alpha = 1.0;
-                body.initialized = true;
+                body.place([target_pos.x, target_pos.y + 22.0], 0.56, 2.4);
             }
         }
     }
@@ -1717,11 +1695,7 @@ impl VitaPhysicsEngine {
             let page_delta = geom.page as f64 - self.scroll_offset;
             let target = [geom.position.x, geom.position.y + page_delta * page_pitch];
             if let Some(body) = self.bodies.get_mut(item.id()) {
-                body.pos = target;
-                body.vel = [0.0, 0.0];
-                body.prev_vel = [0.0, 0.0];
-                body.scale = 1.0;
-                body.scale_vel = 0.0;
+                body.place(target, 1.0, 0.0);
                 body.squash = 0.0;
                 body.squash_vel = 0.0;
                 body.hover_glow = 0.0;
@@ -1731,11 +1705,9 @@ impl VitaPhysicsEngine {
                 body.rot_y_vel = 0.0;
                 body.rot_z = 0.0;
                 body.rot_z_vel = 0.0;
-                body.enter_alpha = 1.0;
                 body.dismiss_alpha = 1.0;
                 body.dismiss_shadow_alpha = 1.0;
                 body.dismiss_label_alpha = 1.0;
-                body.initialized = true;
             }
         }
     }
@@ -2061,6 +2033,13 @@ impl VitaPhysicsEngine {
         }
     }
 
+    // Rendering and hit testing cull at most 1.4 pages from the scroll position.
+    fn nearby_items(&self, metrics: &VitaGridMetrics) -> std::ops::Range<usize> {
+        let n = metrics.grid.items_per_page();
+        let page = (self.scroll_offset.round() as usize).min(self.items.len() / n);
+        page.saturating_sub(1) * n..((page + 2) * n).min(self.items.len())
+    }
+
     fn hit_test_home_ellipsis_badge(
         &self,
         point: Point2,
@@ -2073,21 +2052,23 @@ impl VitaPhysicsEngine {
         let metrics = VitaGridMetrics::new(viewport, settings);
         let chrome = EditChromeMetrics::new(viewport, &metrics);
         let edit_a = f64::from(self.edit_mode_alpha);
-        for (idx, item) in self.items.iter().enumerate() {
-            let geom = metrics.geometry(idx);
-            if (geom.page as f64 - self.scroll_offset).abs() > 0.65 {
+        for idx in self.nearby_items(&metrics) {
+            let item = &self.items[idx];
+            let page_delta = (idx / metrics.grid.items_per_page()) as f64 - self.scroll_offset;
+            if page_delta.abs() > 0.65 {
                 continue;
             }
-            let page_delta = geom.page as f64 - self.scroll_offset;
-            let (fallback_pt, fallback_scale) =
-                chrome.home_slot_transform(geom.position, page_delta, &metrics, edit_a);
-            let (center, scale) = self
-                .bodies
-                .get(item.id())
-                .filter(|b| b.initialized)
-                .map_or((fallback_pt, fallback_scale), |b| {
+            let (center, scale) =
+                if let Some(b) = self.bodies.get(item.id()).filter(|b| b.initialized) {
                     (Point2::new(b.pos[0], b.pos[1]), b.scale.max(0.2))
-                });
+                } else {
+                    chrome.home_slot_transform(
+                        metrics.geometry(idx).position,
+                        page_delta,
+                        &metrics,
+                        edit_a,
+                    )
+                };
             let (badge_center, badge_r) =
                 EditChromeMetrics::ellipsis_badge_for_bubble(center, metrics.bubble_radius * scale);
             let hit_r = badge_r * 1.25;
@@ -3413,9 +3394,10 @@ impl VitaPhysicsEngine {
         let hit_radius = metrics.bubble_radius * edit_zoom * 1.14;
         let hit_radius_sq = hit_radius * hit_radius;
 
-        for (idx, item) in self.items.iter().enumerate() {
-            let geom = metrics.geometry(idx);
-            if (geom.page as f64 - self.scroll_offset).abs() > 1.2 {
+        for idx in self.nearby_items(&metrics) {
+            let item = &self.items[idx];
+            let page_delta = (idx / metrics.grid.items_per_page()) as f64 - self.scroll_offset;
+            if page_delta.abs() > 1.2 {
                 continue;
             }
             let center = if let Some(body) = self.bodies.get(item.id()).filter(|b| b.initialized) {
@@ -3424,9 +3406,13 @@ impl VitaPhysicsEngine {
                 }
                 Point2::new(body.pos[0], body.pos[1])
             } else {
-                let page_delta = geom.page as f64 - self.scroll_offset;
                 chrome
-                    .home_slot_transform(geom.position, page_delta, &metrics, edit_a)
+                    .home_slot_transform(
+                        metrics.geometry(idx).position,
+                        page_delta,
+                        &metrics,
+                        edit_a,
+                    )
                     .0
             };
             if point.dist_sq(center) <= hit_radius_sq {
@@ -3463,6 +3449,35 @@ mod tests {
                 mtime_ns: 1,
             })
             .collect()
+    }
+
+    #[test]
+    fn page_culling_keeps_fractional_scroll_neighbors_and_distant_launches() {
+        let settings = VitaSettings::default();
+        let vp = Size2::new(1280.0, 720.0);
+        let metrics = VitaGridMetrics::new(vp, &settings);
+        let mut engine = VitaPhysicsEngine::new();
+        engine.set_apps(sample_apps(137));
+        for offset in [-0.3, 0.0, 1.49, 1.5, 2.6, 4.4, 5.7, 6.2] {
+            engine.scroll_offset = offset;
+            let range = engine.nearby_items(&metrics);
+            for i in 0..engine.items.len() {
+                if (metrics.geometry(i).page as f64 - offset).abs() <= 1.4 {
+                    assert!(range.contains(&i));
+                }
+            }
+        }
+        let phase = LaunchAnimationPhase::FlyOut {
+            elapsed: 0.1,
+            duration: 0.28,
+        };
+        engine.force_launch_preview(136, phase, 1.0, vp, &settings);
+        let frame = engine.build_render_states(vp, &settings);
+        assert!(
+            frame
+                .iter()
+                .any(|b| b.is_launching && b.global_index == 136 && b.page == 6)
+        );
     }
 
     #[test]

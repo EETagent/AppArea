@@ -129,9 +129,9 @@ fn run_cache_benchmark(use_mock: bool) -> Result<(), String> {
         .map_err(|e| format!("put_batch failed: {e}"))?;
     let encode_ms = t_encode.elapsed().as_secs_f64() * 1000.0;
 
-    let requests: Vec<(String, String, u64)> = apps[..page0_count]
+    let requests: Vec<_> = apps[..page0_count]
         .iter()
-        .map(|a| (a.id.clone(), a.exec_path.clone(), a.mtime_ns))
+        .map(|a| (a.id.as_str(), a.exec_path.as_str(), a.mtime_ns))
         .collect();
 
     // Warm thread-local Zstd decompressors once, then time steady-state parallel Page-0 decode
@@ -281,7 +281,10 @@ fn main() -> ExitCode {
 
     let options = LaunchOptions {
         use_mock_apps: cli.mock_apps,
-        show_immediately: cli.toggle.then_some(true).or((cli.background || cli.settings).then_some(false)),
+        show_immediately: cli
+            .toggle
+            .then_some(true)
+            .or((cli.background || cli.settings).then_some(false)),
         open_settings_immediately: cli.settings,
         theme_override: cli.theme,
     };

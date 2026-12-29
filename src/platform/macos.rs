@@ -338,7 +338,8 @@ impl MacOsBackend {
 }
 
 fn is_app_bundle(path: &Path) -> bool {
-    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
 }
 
 impl PlatformBackend for MacOsBackend {
@@ -346,9 +347,12 @@ impl PlatformBackend for MacOsBackend {
         let mut roots = vec![PathBuf::from("/Applications")];
         // Some vendors install apps one level down. Never descend into bundles.
         if let Ok(entries) = fs::read_dir("/Applications") {
-            roots.extend(entries.flatten().map(|e| e.path()).filter(|path| {
-                !is_app_bundle(path) && path.is_dir()
-            }));
+            roots.extend(
+                entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|path| !is_app_bundle(path) && path.is_dir()),
+            );
         }
         if let Some(home) = std::env::var_os("HOME") {
             roots.push(PathBuf::from(home).join("Applications"));

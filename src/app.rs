@@ -37,9 +37,9 @@ use crate::input::gesture::{
     GesturePhase, InputRouter, NavKey, PointerButton, RawInputEvent, ScrollPhase,
 };
 use crate::platform::{
-    AppWatcher, DockAction, DockController, IpcCommand, IpcServerGuard, LaunchedAppHandle, NativeTouchCallback,
-    NativeWindowAttachment, PlatformBackend, configure_event_loop_builder, create_backend,
-    start_ipc_listener,
+    AppWatcher, DockAction, DockController, IpcCommand, IpcServerGuard, LaunchedAppHandle,
+    NativeTouchCallback, NativeWindowAttachment, PlatformBackend, configure_event_loop_builder,
+    create_backend, start_ipc_listener,
 };
 use crate::renderer::context::GpuContext;
 use crate::renderer::pipelines::LauncherRenderer;
@@ -926,7 +926,8 @@ impl AppAreaApp {
                         self.finish_hide_launcher(true);
                     }
                     if self.io_tx.try_send(IoJob::OpenLoginSettings).is_err()
-                        && let Some(sw) = &mut self.settings_win {
+                        && let Some(sw) = &mut self.settings_win
+                    {
                         sw.login_failed();
                     }
                 }
@@ -981,7 +982,12 @@ impl ApplicationHandler<UserEvent> for AppAreaApp {
             self.options.open_settings_immediately = false;
             self.open_settings_window(event_loop, false);
         }
-        if self.options.show_immediately.replace(false).unwrap_or(!self.settings.start_hidden) {
+        if self
+            .options
+            .show_immediately
+            .replace(false)
+            .unwrap_or(!self.settings.start_hidden)
+        {
             self.present_launcher(event_loop);
         }
         self.update_control_flow(event_loop);
@@ -990,9 +996,15 @@ impl ApplicationHandler<UserEvent> for AppAreaApp {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::HotkeyPressed(id) => {
-                if let Some(key) = self.hotkey_mgr.as_ref()
-                    .and_then(|m| m.active.iter().find(|k| k.id() == id)).copied() {
-                    if let Some(sw) = &mut self.settings_win && sw.shortcuts().recording.is_some() {
+                if let Some(key) = self
+                    .hotkey_mgr
+                    .as_ref()
+                    .and_then(|m| m.active.iter().find(|k| k.id() == id))
+                    .copied()
+                {
+                    if let Some(sw) = &mut self.settings_win
+                        && sw.shortcuts().recording.is_some()
+                    {
                         sw.shortcuts().capture(Some(key));
                         sw.window.request_redraw();
                     } else {
@@ -1118,7 +1130,9 @@ impl ApplicationHandler<UserEvent> for AppAreaApp {
                     let hotkeys = self.settings.hotkeys;
                     let (settings_changed, cmds) = sw.render(gpu, &mut self.settings, &self.themes);
                     if settings_changed {
-                        if hotkeys != self.settings.hotkeys && let Some(manager) = &mut self.hotkey_mgr {
+                        if hotkeys != self.settings.hotkeys
+                            && let Some(manager) = &mut self.hotkey_mgr
+                        {
                             if !manager.sync(&self.settings.hotkeys, &hotkeys) {
                                 self.settings.hotkeys = hotkeys;
                                 sw.shortcuts().conflict = true;
@@ -1126,7 +1140,9 @@ impl ApplicationHandler<UserEvent> for AppAreaApp {
                             sw.shortcuts().active.clone_from(&manager.active);
                         }
                         if watching != self.settings.watch_app_folders {
-                            let _ = self.io_tx.try_send(IoJob::WatchAppFolders(self.settings.watch_app_folders));
+                            let _ = self
+                                .io_tx
+                                .try_send(IoJob::WatchAppFolders(self.settings.watch_app_folders));
                         }
                         let l10n = L10n::new(self.settings.language);
                         self.settings_save_deadline = Some(Instant::now() + SETTINGS_SAVE_DEBOUNCE);
@@ -1455,7 +1471,8 @@ impl ApplicationHandler<UserEvent> for AppAreaApp {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // Reconcile against the latest layout, including edits made during the scan.
-        if self.pending_apps.is_some() && !self.physics.is_busy_for_rescan()
+        if self.pending_apps.is_some()
+            && !self.physics.is_busy_for_rescan()
             && let Some(apps) = self.pending_apps.take()
         {
             let items = reconcile_grid_layout(&self.layout_state, apps);
@@ -1750,7 +1767,7 @@ fn spawn_io_worker(
                     IoJob::ScanApps | IoJob::WatchAppFolders(true) | IoJob::AppFoldersChanged => {
                         debounce = never();
                         if matches!(job, IoJob::WatchAppFolders(true)) {
-                            watcher = AppWatcher::start(backend.application_dirs());
+                            watcher = AppWatcher::start(&backend.application_dirs());
                         } else if let Some(watcher) = &mut watcher {
                             watcher.refresh(&backend.application_dirs());
                         }
@@ -1779,17 +1796,16 @@ fn spawn_io_worker(
                         let split = priority_count.min(apps.len());
                         let (wave1, wave2) = apps.split_at(split);
 
-                        // Wave 1: Parallel decode Page 0 (~1-2ms from mmap Zstd pack) & persist misses immediately
+                        // Publish the first page before compressing or syncing cache misses.
                         let (w1_icons, w1_writes) =
                             decode_or_extract_batch(wave1, auto_backdrop, &backend, &icon_cache);
-                        if !w1_writes.is_empty() {
-                            let _ = icon_cache.put_batch(&w1_writes);
-                        }
                         let _ = proxy.send_event(UserEvent::IconsDecoded {
                             generation,
                             is_page0: true,
                             icons: w1_icons,
                         });
+                        let _ = icon_cache.put_batch(&w1_writes);
+                        drop(w1_writes);
 
                         // Wave 2: Stream off-page chunks for smooth 120Hz uploads, batching packfile write
                         // to avoid O(N^2) generation packfile rewrites on cold installs.
@@ -1870,15 +1886,15 @@ fn decode_or_extract_batch(
     backend: &Arc<dyn PlatformBackend>,
     icon_cache: &IconPackCache,
 ) -> (Vec<DecodedIcon>, Vec<IconWriteItem>) {
-    let requests: Vec<(String, String, u64)> = apps
+    let requests: Vec<_> = apps
         .iter()
-        .map(|a| (a.id.clone(), a.exec_path.clone(), a.mtime_ns))
+        .map(|a| (a.id.as_str(), a.exec_path.as_str(), a.mtime_ns))
         .collect();
     let mut results = icon_cache.get_batch_parallel(&requests, auto_backdrop);
-    let hit_ids: HashSet<_> = results.iter().map(|icon| icon.app_id.as_str()).collect();
-    if hit_ids.len() == apps.len() {
+    if results.len() == apps.len() {
         return (results, Vec::new());
     }
+    let hit_ids: HashSet<_> = results.iter().map(|icon| icon.app_id.as_str()).collect();
 
     let (icons, writes): (Vec<_>, Vec<_>) = apps
         .par_iter()

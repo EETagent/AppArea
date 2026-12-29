@@ -18,15 +18,7 @@ struct VsOut {
 
 @vertex
 fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
-    var uv = vec2<f32>(0.0, 0.0);
-    switch (vid) {
-        case 0u: { uv = vec2<f32>(0.0, 0.0); }
-        case 1u: { uv = vec2<f32>(1.0, 0.0); }
-        case 2u: { uv = vec2<f32>(0.0, 1.0); }
-        case 3u: { uv = vec2<f32>(1.0, 0.0); }
-        case 4u: { uv = vec2<f32>(1.0, 1.0); }
-        default: { uv = vec2<f32>(0.0, 1.0); }
-    }
+    let uv = vec2<f32>(f32(vid & 1u), f32(vid >> 1u));
 
     // Plane lies in local XY [0..1] x [-0.5..0.5], hinged along the left edge x = 0.0
     // and rotated into depth (+Z/-Z) by `u_plane.mvp`.

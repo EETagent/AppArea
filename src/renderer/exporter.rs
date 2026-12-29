@@ -33,8 +33,11 @@ pub struct HeadlessExporter {
 
 impl HeadlessExporter {
     pub fn new() -> Result<Self, RendererError> {
+        Self::with_format(TextureFormat::Rgba8UnormSrgb)
+    }
+
+    fn with_format(format: TextureFormat) -> Result<Self, RendererError> {
         let gpu = GpuContext::new_headless(None)?;
-        let format = TextureFormat::Rgba8UnormSrgb;
         let renderer = LauncherRenderer::new(
             &gpu.device,
             &gpu.queue,
@@ -508,6 +511,28 @@ mod tests {
         let folder = grid[7].as_folder().expect("Creative folder");
         assert_eq!(folder.apps.len(), 9);
         assert_eq!(folder.apps[0].id, apps[1].id);
+    }
+
+    #[test]
+    fn opaque_wave_matches_on_srgb_and_unorm_targets() {
+        let settings = VitaSettings {
+            hue_shift: 32.0,
+            wave_saturation: 0.8,
+            ..VitaSettings::default()
+        };
+        let themes = ThemeRegistry::default();
+        let mut engine = VitaPhysicsEngine::new();
+        engine.snap_to_steady_state(0, Size2::new(360.0, 240.0), &settings);
+        let render = |format| {
+            HeadlessExporter::with_format(format)
+                .unwrap()
+                .render_to_rgba(540, 360, 1.5, &engine, &settings, &themes)
+                .unwrap()
+        };
+        let srgb = render(TextureFormat::Rgba8UnormSrgb);
+        let unorm = render(TextureFormat::Rgba8Unorm);
+        assert!(srgb.chunks_exact(4).all(|px| px[3] == 255));
+        assert!(srgb.iter().zip(unorm).all(|(a, b)| a.abs_diff(b) <= 2));
     }
 
     #[test]

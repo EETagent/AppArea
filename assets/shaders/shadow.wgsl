@@ -48,6 +48,5 @@ fn fs_main(in: ShadowOut) -> @location(0) vec4<f32> {
     let a = clamp((core * 0.76 + penumbra) * window * in.opacity, 0.0, 0.90);
 
     let shadow_col = vec3<f32>(0.01, 0.025, 0.06);
-    let out_rgb = select(shadow_col, srgb_to_linear(shadow_col), scene.target_is_srgb > 0.5);
-    return vec4<f32>(out_rgb * a, a);
+    return output_color(shadow_col, a);
 }

@@ -113,28 +113,20 @@ impl MipmapGenerator {
         }
 
         for &layer in layers {
-            for mip in 1..mip_levels {
-                let src_view = texture_array.create_view(&TextureViewDescriptor {
-                    label: Some("Mipmap Src View"),
-                    format: Some(TextureFormat::Rgba8UnormSrgb),
-                    dimension: Some(TextureViewDimension::D2),
-                    base_mip_level: mip - 1,
-                    mip_level_count: Some(1),
-                    base_array_layer: layer,
-                    array_layer_count: Some(1),
-                    ..Default::default()
-                });
-                let dst_view = texture_array.create_view(&TextureViewDescriptor {
-                    label: Some("Mipmap Dst View"),
-                    format: Some(TextureFormat::Rgba8UnormSrgb),
+            let view = |mip| {
+                texture_array.create_view(&TextureViewDescriptor {
+                    label: Some("Icon mip level"),
                     dimension: Some(TextureViewDimension::D2),
                     base_mip_level: mip,
                     mip_level_count: Some(1),
                     base_array_layer: layer,
                     array_layer_count: Some(1),
                     ..Default::default()
-                });
-
+                })
+            };
+            let mut src_view = view(0);
+            for mip in 1..mip_levels {
+                let dst_view = view(mip);
                 let bind_group = device.create_bind_group(&BindGroupDescriptor {
                     label: Some("Mipmap Step BG"),
                     layout: &self.bind_group_layout,
@@ -162,13 +154,12 @@ impl MipmapGenerator {
                         },
                     })],
                     depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
+                    ..Default::default()
                 });
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &bind_group, &[]);
                 pass.draw(0..3, 0..1);
+                src_view = dst_view;
             }
         }
     }

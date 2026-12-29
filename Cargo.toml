@@ -117,7 +117,6 @@ freedesktop-desktop-entry = "0.8"
 freedesktop-icons = "0.4"
 resvg = "0.51"
 x11rb = "0.14"
-ashpd = "0.14"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.101", features = [

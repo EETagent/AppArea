@@ -9,14 +9,20 @@ pub struct HotkeyManager {
 }
 
 impl HotkeyManager {
-    pub fn start(keys: &[Option<HotKey>], on_press: impl Fn(u32) + Send + Sync + 'static) -> Option<Self> {
+    pub fn start(
+        keys: &[Option<HotKey>],
+        on_press: impl Fn(u32) + Send + Sync + 'static,
+    ) -> Option<Self> {
         let manager = GlobalHotKeyManager::new().ok()?;
         GlobalHotKeyEvent::set_event_handler(Some(move |ev: GlobalHotKeyEvent| {
             if ev.state == HotKeyState::Pressed {
                 on_press(ev.id);
             }
         }));
-        let mut this = Self { manager, active: Vec::new() };
+        let mut this = Self {
+            manager,
+            active: Vec::new(),
+        };
         this.sync(keys, keys);
         Some(this)
     }
@@ -59,7 +65,9 @@ fn shortcut(code: KeyCode, state: ModifiersState) -> Option<HotKey> {
     mods.set(Modifiers::ALT, state.alt_key());
     mods.set(Modifiers::META, state.super_key());
     mods.set(Modifiers::SHIFT, state.shift_key());
-    let function_key = name.strip_prefix('F').is_some_and(|n| n.parse::<u8>().is_ok());
+    let function_key = name
+        .strip_prefix('F')
+        .is_some_and(|n| n.parse::<u8>().is_ok());
     (function_key || mods.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META))
         .then(|| HotKey::new(Some(mods), key))
 }
@@ -79,7 +87,11 @@ pub(crate) fn label(key: HotKey) -> String {
         }
     }
     let code = key.key.to_string();
-    label.push_str(code.strip_prefix("Key").or_else(|| code.strip_prefix("Digit")).unwrap_or(&code));
+    label.push_str(
+        code.strip_prefix("Key")
+            .or_else(|| code.strip_prefix("Digit"))
+            .unwrap_or(&code),
+    );
     label
 }
 
@@ -103,7 +115,10 @@ impl ShortcutEditor {
     }
 
     pub fn press(&mut self, code: KeyCode) {
-        use KeyCode::{AltLeft, AltRight, Backspace, ControlLeft, ControlRight, Delete, Escape, Fn, ShiftLeft, ShiftRight, SuperLeft, SuperRight};
+        use KeyCode::{
+            AltLeft, AltRight, Backspace, ControlLeft, ControlRight, Delete, Escape, Fn, ShiftLeft,
+            ShiftRight, SuperLeft, SuperRight,
+        };
         self.conflict = false;
         match code {
             Escape => {

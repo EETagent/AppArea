@@ -3,6 +3,7 @@ mod pages;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::ui::hotkey::ShortcutEditor;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use glyphon::{
@@ -14,19 +15,18 @@ use wgpu::{
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, BlendState,
     Buffer as GpuBuffer, BufferBindingType, BufferDescriptor, BufferUsages, ColorTargetState,
     ColorWrites, CommandEncoderDescriptor, CurrentSurfaceTexture, Extent3d, FilterMode,
-    FragmentState, FrontFace, LoadOp, MipmapFilterMode, MultisampleState, Operations,
-    PipelineLayoutDescriptor, PolygonMode, PrimitiveState, PrimitiveTopology,
-    RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor,
-    Sampler, SamplerBindingType, SamplerDescriptor, ShaderModuleDescriptor, ShaderSource,
-    ShaderStages, StoreOp, Surface, SurfaceConfiguration, Texture, TextureDescriptor,
-    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
-    TextureViewDescriptor, TextureViewDimension, VertexState,
+    FragmentState, LoadOp, MipmapFilterMode, MultisampleState, Operations,
+    PipelineLayoutDescriptor, PrimitiveState, PrimitiveTopology, RenderPassColorAttachment,
+    RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType,
+    SamplerDescriptor, ShaderModuleDescriptor, ShaderSource, ShaderStages, StoreOp, Surface,
+    SurfaceConfiguration, Texture, TextureDescriptor, TextureDimension, TextureFormat,
+    TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
+    VertexState,
 };
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{Key, NamedKey, PhysicalKey};
-use crate::ui::hotkey::ShortcutEditor;
 use winit::window::{Window, WindowAttributes};
 
 use crate::config::i18n::{AppLanguage, L10n, ResolvedLanguage};
@@ -494,13 +494,8 @@ impl SettingsUiGpu {
                 buffers: &[],
             },
             primitive: PrimitiveState {
-                topology: PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: FrontFace::Ccw,
-                cull_mode: None,
-                unclipped_depth: false,
-                polygon_mode: PolygonMode::Fill,
-                conservative: false,
+                topology: PrimitiveTopology::TriangleStrip,
+                ..Default::default()
             },
             depth_stencil: None,
             multisample: MultisampleState {
@@ -588,13 +583,8 @@ impl SettingsUiGpu {
                 buffers: &[],
             },
             primitive: PrimitiveState {
-                topology: PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: FrontFace::Ccw,
-                cull_mode: None,
-                unclipped_depth: false,
-                polygon_mode: PolygonMode::Fill,
-                conservative: false,
+                topology: PrimitiveTopology::TriangleStrip,
+                ..Default::default()
             },
             depth_stencil: None,
             multisample: MultisampleState {
@@ -974,7 +964,7 @@ impl SettingsUiGpu {
                     pass.set_pipeline(&self.rect_pipeline);
                     pass.set_bind_group(0, &self.rect_bind_group, &[]);
                     let start = main_rect_count as u32;
-                    pass.draw(0..6, start..(start + parent_rect_count as u32));
+                    pass.draw(0..4, start..(start + parent_rect_count as u32));
                 }
                 let _ = self.parent_text_renderer.render(
                     &self.text_atlas,
@@ -1029,21 +1019,21 @@ impl SettingsUiGpu {
             if bg_end > 0 {
                 pass.set_pipeline(&self.rect_pipeline);
                 pass.set_bind_group(0, &self.rect_bind_group, &[]);
-                pass.draw(0..6, 0..bg_end);
+                pass.draw(0..4, 0..bg_end);
             }
 
             // 2. Real 3D perspective-rotated parent menu plane on the left edge
             if has_parent_plane && let Some(target) = &self.parent_target {
                 pass.set_pipeline(&self.plane_pipeline);
                 pass.set_bind_group(0, &target.bind_group, &[]);
-                pass.draw(0..6, 0..1);
+                pass.draw(0..4, 0..1);
             }
 
             // 3. Active foreground sub-page / root rows, Back orb, and optional dark picker drawer
             if main_rect_count as u32 > bg_end {
                 pass.set_pipeline(&self.rect_pipeline);
                 pass.set_bind_group(0, &self.rect_bind_group, &[]);
-                pass.draw(0..6, bg_end..main_rect_count as u32);
+                pass.draw(0..4, bg_end..main_rect_count as u32);
             }
 
             // 4. Crisp batched Retina foreground text (both main page & dark picker drawer)
@@ -1748,8 +1738,16 @@ impl SettingsWindow {
         let width_pt = self.surface_config.width as f32 / sf;
         let picker_open = self.view.active_picker.is_some();
         let input = &mut self.view.input;
-        if matches!(event, WindowEvent::MouseInput { state: ElementState::Pressed, .. }
-            | WindowEvent::Touch(winit::event::Touch { phase: TouchPhase::Started, .. })) {
+        if matches!(
+            event,
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                ..
+            } | WindowEvent::Touch(winit::event::Touch {
+                phase: TouchPhase::Started,
+                ..
+            })
+        ) {
             input.shortcuts.recording = None;
         }
         let picker_left_x = width_pt - PICKER_WIDTH;
@@ -1881,8 +1879,11 @@ impl SettingsWindow {
                 input.shortcuts.modifiers = winit::keyboard::ModifiersState::empty();
                 redraw = true;
             }
-            WindowEvent::KeyboardInput { event, is_synthetic: false, .. }
-                if event.state == ElementState::Pressed && !event.repeat => {
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } if event.state == ElementState::Pressed && !event.repeat => {
                 if input.shortcuts.recording.is_some() {
                     if let PhysicalKey::Code(code) = event.physical_key {
                         input.shortcuts.press(code);
@@ -2803,7 +2804,12 @@ mod tests {
         let size = [820.0, 1000.0];
         view.build(&mut settings, &themes, size, 1.0, true);
         let label = L10n::new(settings.language).watch_app_folders();
-        let row = view.texts.iter().find(|t| t.key.text == label).unwrap().rect_pt;
+        let row = view
+            .texts
+            .iter()
+            .find(|t| t.key.text == label)
+            .unwrap()
+            .rect_pt;
         let point = Some([300.0, row.y + row.h * 0.5]);
         view.input.pressed_pos = point;
         view.input.click_pos = point;

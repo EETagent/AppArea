@@ -12,8 +12,7 @@ struct SceneUniforms {
     back_frost_opacity: f32,
     icon_crop_zoom: f32,
     icon_vibrancy: f32,
-    target_is_srgb: f32,
-    _pad0: f32,
+    _pad: vec2<f32>,
     theme_tint: vec4<f32>,
     theme_deep: vec4<f32>,
 };
@@ -21,23 +20,12 @@ struct SceneUniforms {
 @group(0) @binding(0)
 var<uniform> scene: SceneUniforms;
 
-fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
-    let clamped = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
-    let low = clamped / 12.92;
-    let high = pow((clamped + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
-    return select(low, high, clamped > vec3<f32>(0.04045));
+fn gaussian(x: f32) -> f32 {
+    return exp(-x * x);
 }
 
 fn quad_uv(vid: u32) -> vec2<f32> {
-    var quad = array<vec2<f32>, 6>(
-        vec2<f32>(0.0, 0.0),
-        vec2<f32>(1.0, 0.0),
-        vec2<f32>(0.0, 1.0),
-        vec2<f32>(1.0, 0.0),
-        vec2<f32>(1.0, 1.0),
-        vec2<f32>(0.0, 1.0),
-    );
-    return quad[vid];
+    return vec2<f32>(f32(vid & 1u), f32(vid >> 1u));
 }
 
 fn screen_ndc(px: vec2<f32>) -> vec2<f32> {

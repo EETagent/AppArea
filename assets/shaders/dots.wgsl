@@ -33,10 +33,6 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
 
 @fragment
 fn fs_main(in: DotOut) -> @location(0) vec4<f32> {
-    if (in.alpha <= 0.001) {
-        discard;
-    }
-
     let p = in.uv * 2.0 - vec2<f32>(1.0);
     let d = length(p);
     let active_w = clamp(in.active_weight, 0.0, 1.0);
@@ -49,13 +45,11 @@ fn fs_main(in: DotOut) -> @location(0) vec4<f32> {
 
     let solid_core = 1.0 - smoothstep(core_r - 0.03, core_r + 0.07, d);
     let bd = d / 0.56;
-    let bloom = exp(-(bd * bd)) * 0.75;
+    let bloom = gaussian(bd) * 0.75;
     let active_alpha = clamp(solid_core + bloom * 0.78, 0.0, 1.0);
     let active_col = vec3<f32>(1.0, 1.0, 1.0);
 
     let out_a = mix(inactive_alpha, active_alpha, active_w) * in.alpha;
     let col = mix(inactive_col, active_col, active_w);
-    let out_rgb = select(col, srgb_to_linear(col), scene.target_is_srgb > 0.5);
-
-    return vec4<f32>(out_rgb * out_a, out_a);
+    return output_color(col, out_a);
 }

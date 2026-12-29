@@ -141,15 +141,7 @@ fn vs_main(
 ) -> VsOut {
     let inst = u_rects[iid];
 
-    var corner = vec2<f32>(0.0, 0.0);
-    switch (vid) {
-        case 0u: { corner = vec2<f32>(0.0, 0.0); }
-        case 1u: { corner = vec2<f32>(1.0, 0.0); }
-        case 2u: { corner = vec2<f32>(0.0, 1.0); }
-        case 3u: { corner = vec2<f32>(1.0, 0.0); }
-        case 4u: { corner = vec2<f32>(1.0, 1.0); }
-        default: { corner = vec2<f32>(0.0, 1.0); }
-    }
+    let corner = vec2<f32>(f32(vid & 1u), f32(vid >> 1u));
 
     let pad = max(2.0, inst.params.z);
     let origin = inst.rect_px.xy;
@@ -269,11 +261,11 @@ fn fs_main(v: VsOut) -> @location(0) vec4<f32> {
             // Smooth broad upper-dome curved glossy specular highlight (exact HENkaku Back orb!)
             let spec_pos = (u - vec2<f32>(-0.04, -0.36)) * vec2<f32>(1.05, 1.75);
             let spec_dome = (1.0 - smoothstep(0.42, 0.96, length(spec_pos)))
-                * smoothstep(0.15, -0.72, u.y)
+                * (1.0 - smoothstep(-0.72, 0.15, u.y))
                 * (0.45 + 0.55 * dome_z);
             col = mix(col, vec3<f32>(0.90, 1.0, 0.92), spec_dome * v.params.y);
             // Very soft feathered inner-edge glow (subtle jelly rim, never a sharp white stroke)
-            let soft_rim = smoothstep(0.76, 0.96, r) * smoothstep(0.35, -0.65, u.y);
+            let soft_rim = smoothstep(0.76, 0.96, r) * (1.0 - smoothstep(-0.65, 0.35, u.y));
             col = mix(col, v.border_color.rgb, soft_rim * v.border_color.a);
             let a = v.color_top.a * orb_cov;
             return vec4<f32>(col * a, a);
@@ -286,7 +278,7 @@ fn fs_main(v: VsOut) -> @location(0) vec4<f32> {
             let uv_x = clamp((v.local_px.x + v.half_size.x) / max(v.half_size.x * 2.0, 1.0), 0.0, 1.0);
             let feather_l = max(0.001, v.params.x);
             let feather_r = max(0.001, v.params.y);
-            let h_fade = smoothstep(0.0, feather_l, uv_x) * smoothstep(1.0, 1.0 - feather_r, uv_x);
+            let h_fade = smoothstep(0.0, feather_l, uv_x) * (1.0 - smoothstep(1.0 - feather_r, 1.0, uv_x));
             let a = fill_col.a * h_fade;
             if (a <= 0.001) {
                 discard;

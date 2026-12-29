@@ -46,7 +46,7 @@ fn fs_main(in: SphereOut) -> @location(0) vec4<f32> {
 
     // Subtle dark-tinted peripheral backdrop dimming + soft outer contact shadow around sphere
     let outside_mask = smoothstep(1.0 - aa, 1.0 + aa, r);
-    let outer_shadow = exp(-pow(max(0.0, r - 1.0) / 0.055, 2.0)) * 0.22 * outside_mask;
+    let outer_shadow = gaussian(max(0.0, r - 1.0) / 0.055) * 0.22 * outside_mask;
     let bg_dim_a = (0.09 * outside_mask + outer_shadow) * prog;
     let bg_dim_col = scene.theme_deep.rgb * 0.28;
 
@@ -59,15 +59,15 @@ fn fs_main(in: SphereOut) -> @location(0) vec4<f32> {
     let r_clamped = clamp(r, 0.0, 1.0);
     let broad_halo = pow(r_clamped, 3.8) * 0.23;
     let inner_rim_glow = pow(r_clamped, 10.5) * 0.30;
-    let outer_lip = exp(-pow((r - 0.996) / max(0.0045, aa * 1.8), 2.0)) * 0.54;
+    let outer_lip = gaussian((r - 0.996) / max(0.0045, aa * 1.8)) * 0.54;
 
     // Subtle translucent upper-dome glass sheen & lower caustic (screen +Y is DOWN, so top is p.y < 0)
-    let top_crescent = smoothstep(-0.22, -0.88, p.y)
-        * smoothstep(0.99, 0.68, r)
+    let top_crescent = (1.0 - smoothstep(-0.88, -0.22, p.y))
+        * (1.0 - smoothstep(0.68, 0.99, r))
         * (1.0 - smoothstep(0.0, 0.72, abs(p.x - scene.gyro_offset.x * 0.08)));
     let lower_caustic = smoothstep(0.32, 0.94, p.y)
         * smoothstep(0.70, 0.985, r)
-        * smoothstep(1.01, 0.96, r)
+        * (1.0 - smoothstep(0.96, 1.01, r))
         * 0.22;
 
     // Ultra-clear crystal glass interior (0.055 base tint) so live silk waves flow unimpeded!
@@ -93,6 +93,5 @@ fn fs_main(in: SphereOut) -> @location(0) vec4<f32> {
     }
     let premul_srgb = sphere_col * sphere_a + bg_dim_col * bg_dim_a * (1.0 - sphere_a);
     let final_srgb = clamp(premul_srgb / max(0.001, total_a), vec3<f32>(0.0), vec3<f32>(1.0));
-    let out_rgb = select(final_srgb, srgb_to_linear(final_srgb), scene.target_is_srgb > 0.5);
-    return vec4<f32>(out_rgb * total_a, total_a);
+    return output_color(final_srgb, total_a);
 }

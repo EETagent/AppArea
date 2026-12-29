@@ -98,14 +98,14 @@ fn fs_main(in: ChromeOut) -> @location(0) vec4<f32> {
         let editing = in.params.z;
         let d = sd_rounded_box(local_px, half_sz - vec2<f32>(1.5), r_corner);
         let fill_mask = 1.0 - smoothstep(-0.75, 0.75, d);
-        let border_band = exp(-pow(abs(d) / 1.1, 2.0));
-        let outer_glow = exp(-pow(max(0.0, d) / 4.2, 2.0)) * (0.30 * editing + 0.12 * hover);
+        let border_band = gaussian(abs(d) / 1.1);
+        let outer_glow = gaussian(max(0.0, d) / 4.2) * (0.30 * editing + 0.12 * hover);
 
         // Theme-deep tinted translucent well with Sony's recessed dark top shadow + bright glossy bottom lip
         let deep_col = scene.theme_deep.rgb * 0.62;
         let tint_col = mix(scene.theme_tint.rgb, vec3<f32>(0.85, 0.94, 1.0), 0.35);
-        let top_recess = smoothstep(0.24, 0.0, in.uv.y) * 0.42;
-        let mid_gloss = smoothstep(0.55, 0.16, in.uv.y) * 0.10;
+        let top_recess = (1.0 - smoothstep(0.0, 0.24, in.uv.y)) * 0.42;
+        let mid_gloss = (1.0 - smoothstep(0.16, 0.55, in.uv.y)) * 0.10;
         let bot_lip = smoothstep(0.76, 0.99, in.uv.y) * 0.22;
         let inner_col = clamp(
             deep_col * (1.0 - top_recess) + tint_col * (mid_gloss + bot_lip + hover * 0.10 + editing * 0.12),
@@ -137,9 +137,9 @@ fn fs_main(in: ChromeOut) -> @location(0) vec4<f32> {
         let d = sd_rounded_box(local_px, half_sz - vec2<f32>(1.5), r_corner);
         let inside = 1.0 - smoothstep(-0.7, 0.7, d);
         let stroke = 1.0 - smoothstep(0.75, 1.65, abs(d));
-        let soft_halo = exp(-pow(abs(d) / 2.6, 2.0)) * 0.16;
+        let soft_halo = gaussian(abs(d) / 2.6) * 0.16;
         let inner_frost = inside * 0.045;
-        let top_bevel = smoothstep(0.18, 0.0, in.uv.y) * stroke * 0.22;
+        let top_bevel = (1.0 - smoothstep(0.0, 0.18, in.uv.y)) * stroke * 0.22;
 
         rgb = mix(scene.theme_tint.rgb, vec3<f32>(0.92, 0.98, 1.0), 0.78 + top_bevel);
         a = clamp(stroke * 0.56 + soft_halo + inner_frost, 0.0, 0.76);
@@ -152,7 +152,7 @@ fn fs_main(in: ChromeOut) -> @location(0) vec4<f32> {
 
         // Soft drop shadow behind the white circle
         let d_sh = length(p - vec2<f32>(0.04, 0.08)) / badge_r;
-        let shadow_a = exp(-pow(max(0.0, d_sh - 0.55) / 0.38, 2.0)) * 0.42 * smoothstep(1.38, 0.90, d_sh);
+        let shadow_a = gaussian(max(0.0, d_sh - 0.55) / 0.38) * 0.42 * (1.0 - smoothstep(0.90, 1.38, d_sh));
 
         let body_mask = 1.0 - smoothstep(0.95, 1.03, d);
         let hover = in.params.y;
@@ -183,15 +183,15 @@ fn fs_main(in: ChromeOut) -> @location(0) vec4<f32> {
         let d = length(p);
         let hover = in.params.y;
 
-        let outer_shadow = exp(-pow(max(0.0, d - 0.92) / 0.10, 2.0)) * 0.42 * smoothstep(1.06, 0.94, d);
+        let outer_shadow = gaussian(max(0.0, d - 0.92) / 0.10) * 0.42 * (1.0 - smoothstep(0.94, 1.06, d));
         let circle_mask = 1.0 - smoothstep(0.92, 0.955, d);
 
         // Glossy charcoal/slate dome shading (Screenshots 2 & 3!)
         let base_dark = mix(vec3<f32>(0.24, 0.27, 0.32), vec3<f32>(0.11, 0.13, 0.16), clamp(p.y * 0.55 + 0.55, 0.0, 1.0));
-        let gloss_crescent = smoothstep(0.18, -0.78, p.y)
-            * smoothstep(0.92, 0.30, d)
+        let gloss_crescent = (1.0 - smoothstep(-0.78, 0.18, p.y))
+            * (1.0 - smoothstep(0.30, 0.92, d))
             * (0.28 + 0.14 * hover);
-        let rim_bevel = smoothstep(0.84, 0.93, d) * smoothstep(0.96, 0.92, d) * (0.45 + 0.22 * hover);
+        let rim_bevel = smoothstep(0.84, 0.93, d) * (1.0 - smoothstep(0.92, 0.96, d)) * (0.45 + 0.22 * hover);
         var btn_col = clamp(
             base_dark + vec3<f32>(0.78, 0.84, 0.92) * gloss_crescent + vec3<f32>(0.76, 0.82, 0.90) * rim_bevel + vec3<f32>(0.08) * hover,
             vec3<f32>(0.0),
@@ -261,7 +261,7 @@ fn fs_main(in: ChromeOut) -> @location(0) vec4<f32> {
         let d_sh_circ = length(p_sh) - r_btn;
         let d_sh_beak = sd_triangle_left(p_sh, vec2<f32>(-r_btn * 1.62, 0.0), r_btn * 0.46, r_btn * 1.05);
         let d_sh = min(d_sh_circ, d_sh_beak);
-        let shadow_a = exp(-pow(max(0.0, d_sh) / 0.24, 2.0)) * 0.36 * (1.0 - smoothstep(0.18, 0.42, d_sh));
+        let shadow_a = gaussian(max(0.0, d_sh) / 0.24) * 0.36 * (1.0 - smoothstep(0.18, 0.42, d_sh));
         let body_mask = 1.0 - smoothstep(-0.028, 0.028, d_shape);
 
         let pearl = mix(vec3<f32>(0.98, 0.99, 1.0), vec3<f32>(0.84, 0.90, 0.96), clamp(p.y * 0.65 + 0.5, 0.0, 1.0));
@@ -286,8 +286,8 @@ fn fs_main(in: ChromeOut) -> @location(0) vec4<f32> {
         }
         let glass_col = mix(scene.theme_tint.rgb, vec3<f32>(0.84, 0.95, 1.0), 0.62);
         let inner_fill = 0.24 + pow(r, 2.4) * 0.38;
-        let bright_rim = exp(-pow((r - 0.94) / 0.045, 2.0)) * 0.85;
-        let top_sheen = smoothstep(0.10, -0.78, p.y) * smoothstep(0.95, 0.45, r) * 0.32;
+        let bright_rim = gaussian((r - 0.94) / 0.045) * 0.85;
+        let top_sheen = (1.0 - smoothstep(-0.78, 0.10, p.y)) * (1.0 - smoothstep(0.45, 0.95, r)) * 0.32;
         rgb = clamp(glass_col + vec3<f32>(1.0) * (bright_rim * 0.55 + top_sheen), vec3<f32>(0.0), vec3<f32>(1.0));
         a = clamp(inner_fill + bright_rim * 0.65, 0.0, 0.92);
     } else if (in.kind == 8u) {
@@ -296,7 +296,7 @@ fn fs_main(in: ChromeOut) -> @location(0) vec4<f32> {
         let d = sd_rounded_box(local_px, half_sz - vec2<f32>(pad), in.params.x);
         let body = 1.0 - smoothstep(-0.7, 0.7, d);
         let border = 1.0 - smoothstep(0.5, 1.5, abs(d));
-        let shadow = exp(-pow(max(0.0, d - 0.5) / 7.5, 2.0)) * 0.42 * (1.0 - body);
+        let shadow = gaussian(max(0.0, d - 0.5) / 7.5) * 0.42 * (1.0 - body);
 
         let card_grad = mix(vec3<f32>(0.97, 0.985, 1.0), vec3<f32>(0.90, 0.94, 0.98), in.uv.y);
         let card_col = mix(card_grad, vec3<f32>(1.0), border * 0.65);
@@ -308,7 +308,7 @@ fn fs_main(in: ChromeOut) -> @location(0) vec4<f32> {
         // ---- Kind 9: Popup Menu Row Hover Selection Pill ----
         let d = sd_rounded_box(local_px, half_sz, in.params.x);
         let mask = 1.0 - smoothstep(-0.7, 0.7, d);
-        let top_gloss = smoothstep(0.65, 0.0, in.uv.y) * 0.16;
+        let top_gloss = (1.0 - smoothstep(0.0, 0.65, in.uv.y)) * 0.16;
         rgb = clamp(vec3<f32>(0.14, 0.52, 0.94) + vec3<f32>(top_gloss), vec3<f32>(0.0), vec3<f32>(1.0));
         a = mask * 0.90;
     } else if (in.kind == 10u) {
@@ -326,7 +326,7 @@ fn fs_main(in: ChromeOut) -> @location(0) vec4<f32> {
         let hover = in.params.y;
         let d_circ = length(p) - 0.84;
         let body = 1.0 - smoothstep(-0.05, 0.05, d_circ);
-        let rim = exp(-pow(abs(d_circ) / 0.09, 2.0)) * (0.48 + 0.34 * hover);
+        let rim = gaussian(abs(d_circ) / 0.09) * (0.48 + 0.34 * hover);
 
         let d_x = min(
             sd_segment(p, vec2<f32>(-0.30, -0.30), vec2<f32>(0.30, 0.30)),
@@ -345,6 +345,5 @@ fn fs_main(in: ChromeOut) -> @location(0) vec4<f32> {
     if (out_a <= 0.001) {
         discard;
     }
-    let out_rgb = select(rgb, srgb_to_linear(rgb), scene.target_is_srgb > 0.5);
-    return vec4<f32>(out_rgb * out_a, out_a);
+    return output_color(rgb, out_a);
 }

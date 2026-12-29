@@ -10,37 +10,16 @@ struct BubbleVertex {
     @location(2) part_id: f32,
 };
 
-fn rotation_xyz(rx: f32, ry: f32, rz: f32) -> mat3x3<f32> {
-    let cx = cos(rx);
-    let sx = sin(rx);
-    let cy = cos(ry);
-    let sy = sin(ry);
-    let cz = cos(rz);
-    let sz = sin(rz);
-
-    let mx = mat3x3<f32>(
-        vec3<f32>(1.0, 0.0, 0.0),
-        vec3<f32>(0.0, cx, sx),
-        vec3<f32>(0.0, -sx, cx),
-    );
-    let my = mat3x3<f32>(
-        vec3<f32>(cy, 0.0, -sy),
-        vec3<f32>(0.0, 1.0, 0.0),
-        vec3<f32>(sy, 0.0, cy),
-    );
-    let mz = mat3x3<f32>(
-        vec3<f32>(cz, sz, 0.0),
-        vec3<f32>(-sz, cz, 0.0),
-        vec3<f32>(0.0, 0.0, 1.0),
-    );
-    return mz * my * mx;
-}
-
 fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     let clamped = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
     let low = clamped * 12.92;
     let high = 1.055 * pow(clamped, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
     return select(low, high, clamped > vec3<f32>(0.0031308));
+}
+
+fn vibrant_icon(rgb: vec3<f32>, boost: f32) -> vec3<f32> {
+    let luma = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return saturate(mix(vec3<f32>(luma), rgb, scene.icon_vibrancy + boost));
 }
 
 struct CoinTransform {
@@ -50,12 +29,11 @@ struct CoinTransform {
     scale: f32,
     alpha: f32,
     hover_glow: f32,
-    rot_x: f32,
-    rot_y: f32,
-    rot_z: f32,
+    rot_xy: vec2<f32>,
     z_slice_base: f32,
     z_slice_width: f32,
     focus_ring: f32,
+    rotation: array<f32, 9>, // Packed columns, without mat3x3's 16-byte column stride.
 };
 
 struct CoinProjection {
@@ -66,11 +44,12 @@ struct CoinProjection {
 
 fn project_coin(v: BubbleVertex, inst: CoinTransform) -> CoinProjection {
     let thickness_mul = max(0.25, scene.coin_thickness / 0.15);
-    let scale_vec = vec3<f32>(inst.squash_xy.x, inst.squash_xy.y, thickness_mul);
+    let scale_vec = vec3<f32>(inst.squash_xy, thickness_mul);
     let local_p = v.position * scale_vec;
-    let local_n = normalize(v.normal / scale_vec);
+    let local_n = v.normal / scale_vec;
 
-    let rot = rotation_xyz(inst.rot_x, inst.rot_y, inst.rot_z);
+    let m = inst.rotation;
+    let rot = mat3x3<f32>(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]);
     let rot_p = rot * local_p;
     let rot_n = normalize(rot * local_n);
 

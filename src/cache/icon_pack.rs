@@ -109,7 +109,8 @@ impl Default for IconPackIndex {
 #[derive(Debug, Clone)]
 pub struct DecodedIcon {
     pub app_id: String,
-    pub rgba8: Vec<u8>,
+    // Keep the Vec's allocation when sharing a cold icon between upload and compression.
+    pub rgba8: Arc<Vec<u8>>,
     pub flags: IconAdaptationFlags,
 }
 
@@ -120,7 +121,7 @@ impl DecodedIcon {
         let flags = analyze_straight_rgba(&raw);
         Self {
             app_id: app.id.clone(),
-            rgba8: apply_smart_backdrop(&raw, flags, auto_backdrop),
+            rgba8: Arc::new(apply_smart_backdrop(raw, flags, auto_backdrop)),
             flags,
         }
     }
@@ -145,7 +146,7 @@ pub struct IconWriteItem {
     pub exec_path: String,
     pub auto_backdrop: bool,
     pub mtime_ns: u64,
-    pub adapted_rgba8: Vec<u8>,
+    pub adapted_rgba8: Arc<Vec<u8>>,
     pub flags: IconAdaptationFlags,
 }
 
@@ -171,7 +172,7 @@ impl PackReaderState {
         let bytes = entry.compressed_bytes(self.mmap.as_ref()?)?;
         Some(DecodedIcon {
             app_id: app_id.to_owned(),
-            rgba8: decompress_icon_slice(bytes)?,
+            rgba8: Arc::new(decompress_icon_slice(bytes)?),
             flags: entry.flags(),
         })
     }
@@ -303,9 +304,9 @@ impl IconPackCache {
 
     /// Decode from one immutable generation without holding the read lock during decompression.
     #[must_use]
-    pub fn get_batch_parallel(
+    pub fn get_batch_parallel<S: AsRef<str> + Sync>(
         &self,
-        requests: &[(String, String, u64)],
+        requests: &[(S, S, u64)],
         auto_backdrop: bool,
     ) -> Vec<DecodedIcon> {
         let Ok(snapshot) = self.state.read().map(|state| state.clone()) else {
@@ -313,7 +314,9 @@ impl IconPackCache {
         };
         requests
             .par_iter()
-            .filter_map(|(id, path, mtime)| snapshot.get(id, path, auto_backdrop, *mtime))
+            .filter_map(|(id, path, mtime)| {
+                snapshot.get(id.as_ref(), path.as_ref(), auto_backdrop, *mtime)
+            })
             .collect()
     }
 
@@ -535,7 +538,7 @@ pub fn analyze_straight_rgba(rgba: &[u8]) -> IconAdaptationFlags {
 /// Applies VitaBoard's smart orb backdrop adaptation to a straight-alpha `256x256` RGBA8 icon.
 #[must_use]
 pub fn apply_smart_backdrop(
-    straight_rgba: &[u8],
+    mut straight_rgba: Vec<u8>,
     flags: IconAdaptationFlags,
     auto_backdrop: bool,
 ) -> Vec<u8> {
@@ -549,9 +552,8 @@ pub fn apply_smart_backdrop(
         } else {
             [224, 232, 242]
         };
-        let mut out = straight_rgba.to_vec();
-        composite_over_solid(&mut out, bg);
-        return out;
+        composite_over_solid(&mut straight_rgba, bg);
+        return straight_rgba;
     }
 
     // Irregular / transparent icon: composite cleanly inset by 14.5% over pearlescent orb gradient
@@ -583,7 +585,7 @@ pub fn apply_smart_backdrop(
         for dx in x0..x1.min(size) {
             let u = ((dx as f32 - inset) / inner).clamp(0.0, 1.0) * (size - 1) as f32;
             // Filter in premultiplied alpha space so transparent edges never bleed dark fringes.
-            let [pr, pg, pb, sa] = sample_bilinear_premul_rgba(straight_rgba, size, u, v);
+            let [pr, pg, pb, sa] = sample_bilinear_premul_rgba(&straight_rgba, size, u, v);
             if sa > 0.001 {
                 let off = (dy * size + dx) * 4;
                 let inv_a = 1.0 - sa;
@@ -814,7 +816,7 @@ mod tests {
                 exec_path: format!("/mock/app{i}"),
                 auto_backdrop: true,
                 mtime_ns: 100 + i as u64,
-                adapted_rgba8: icon,
+                adapted_rgba8: Arc::new(icon),
                 flags,
             });
         }

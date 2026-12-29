@@ -15,30 +15,21 @@ struct FolderOut {
     @builtin(position) position: vec4<f32>,
     @location(0) world_normal: vec3<f32>,
     @location(1) local_pos: vec3<f32>,
-    @location(2) part_id: f32,
+    @location(2) @interpolate(flat) part_id: f32,
     @location(3) view_dir: vec3<f32>,
-    @location(4) alpha: f32,
-    @location(5) hover_glow: f32,
-    @location(6) rot_xy: vec2<f32>,
-    @location(7) focus_ring: f32,
-    @location(8) merge_highlight: f32,
+    @location(4) @interpolate(flat) alpha: f32,
+    @location(5) @interpolate(flat) hover_glow: f32,
+    @location(6) @interpolate(flat) rot_xy: vec2<f32>,
+    @location(7) @interpolate(flat) focus_ring: f32,
+    @location(8) @interpolate(flat) merge_highlight: f32,
     @location(9) @interpolate(flat) instance_idx: u32,
 };
 
-fn mini_slot_pos(idx: u32) -> vec2<f32> {
-    switch idx {
-        case 0u: { return vec2<f32>(-0.43,  0.43); }
-        case 1u: { return vec2<f32>( 0.00,  0.43); }
-        case 2u: { return vec2<f32>( 0.43,  0.43); }
-        case 3u: { return vec2<f32>(-0.645, 0.00); }
-        case 4u: { return vec2<f32>(-0.215, 0.00); }
-        case 5u: { return vec2<f32>( 0.215, 0.00); }
-        case 6u: { return vec2<f32>( 0.645, 0.00); }
-        case 7u: { return vec2<f32>(-0.43, -0.43); }
-        case 8u: { return vec2<f32>( 0.00, -0.43); }
-        default: { return vec2<f32>( 0.43, -0.43); }
-    }
-}
+const MINI_SLOTS = array<vec2f, 10>(
+    vec2f(-0.43, 0.43), vec2f(0.0, 0.43), vec2f(0.43, 0.43),
+    vec2f(-0.645, 0.0), vec2f(-0.215, 0.0), vec2f(0.215, 0.0), vec2f(0.645, 0.0),
+    vec2f(-0.43, -0.43), vec2f(0.0, -0.43), vec2f(0.43, -0.43),
+);
 
 @vertex
 fn vs_main(v: BubbleVertex, @builtin(instance_index) iid: u32) -> FolderOut {
@@ -53,7 +44,7 @@ fn vs_main(v: BubbleVertex, @builtin(instance_index) iid: u32) -> FolderOut {
     out.view_dir = projected.view_dir;
     out.alpha = inst.alpha;
     out.hover_glow = inst.hover_glow;
-    out.rot_xy = vec2<f32>(inst.rot_x, inst.rot_y);
+    out.rot_xy = inst.rot_xy;
     out.focus_ring = inst.focus_ring;
     out.merge_highlight = instances[iid].merge_highlight;
     out.instance_idx = iid;
@@ -62,14 +53,9 @@ fn vs_main(v: BubbleVertex, @builtin(instance_index) iid: u32) -> FolderOut {
 
 @fragment
 fn fs_main(in: FolderOut) -> @location(0) vec4<f32> {
-    if (in.alpha <= 0.001) {
-        discard;
-    }
-
-    let inst = instances[in.instance_idx];
     let n = normalize(in.world_normal);
     let v = normalize(in.view_dir);
-    let ndotv = max(0.0, dot(n, v));
+    let ndotv = clamp(dot(n, v), 0.0, 1.0);
     let fresnel = pow(1.0 - ndotv, 2.55);
 
     let light_drift = scene.gyro_offset * (0.28 * scene.gyro_strength);
@@ -96,8 +82,7 @@ fn fs_main(in: FolderOut) -> @location(0) vec4<f32> {
             vec3<f32>(1.0),
         );
         let rim_a = clamp((0.52 + 0.24 * fresnel + in.merge_highlight * 0.20) * in.alpha, 0.0, 0.88);
-        let out_rgb = select(rim_rgb, srgb_to_linear(rim_rgb), scene.target_is_srgb > 0.5);
-        return vec4<f32>(out_rgb * rim_a, rim_a);
+        return output_color(rim_rgb, rim_a);
     }
 
     // Translucent crystal glass base shell (matching PS Vita Screenshots 1 & 3: clear center, soft edge glow!)
@@ -123,50 +108,46 @@ fn fs_main(in: FolderOut) -> @location(0) vec4<f32> {
         let warped_p = p * refract_scale;
         let zoom = max(0.75, scene.icon_crop_zoom);
         let mini_r = 0.198;
-        let count = min(inst.mini_count, 10u);
+        let count = min(instances[in.instance_idx].mini_count, 10u);
 
-        // Soft inner drop shadows + crisp saturated 3-4-3 miniature circular app bubbles
-        var mini_shadow = 0.0;
-        var mini_rgb = vec3<f32>(0.0);
-
-        for (var i: u32 = 0u; i < count; i = i + 1u) {
-            let slot_c = mini_slot_pos(i);
-
-            // Tiny inner contact shadow slightly below each mini-orb
-            let d_sh = length((warped_p - (slot_c + vec2<f32>(0.0, -0.026))) / (mini_r * 1.12));
-            mini_shadow = max(mini_shadow, exp(-d_sh * d_sh * 2.8) * 0.30);
-
-            let local_m = (warped_p - slot_c) / mini_r;
-            let md = length(local_m);
-            if (md < 1.05) {
-                let m_mask = 1.0 - smoothstep(0.91, 1.01, md);
-                if (m_mask > 0.001) {
-                    let m_uv = clamp(
-                        vec2<f32>(
-                            0.5 + (local_m.x * 0.5) / zoom,
-                            0.5 - (local_m.y * 0.5) / zoom,
-                        ),
-                        vec2<f32>(0.008),
-                        vec2<f32>(0.992),
-                    );
-                    let layer = i32(inst.mini_layers[i]);
-                    let sampled_lin = textureSampleLevel(icon_array, icon_sampler, m_uv, layer, 2.0).rgb;
-                    var ic = linear_to_srgb(sampled_lin);
-                    let luma = dot(ic, vec3<f32>(0.2126, 0.7152, 0.0722));
-                    ic = clamp(mix(vec3<f32>(luma), ic, scene.icon_vibrancy + 0.10), vec3<f32>(0.0), vec3<f32>(1.0));
-
-                    // Mini spherical orb shading + crisp subtle glossy highlight
-                    let m_ao = 1.0 - 0.26 * pow(clamp(md, 0.0, 1.0), 2.1);
-                    let m_top = 1.0 + 0.06 * local_m.y;
-                    let m_spec_d = (local_m - vec2<f32>(-0.10, 0.48)) / vec2<f32>(0.50, 0.30);
-                    let m_spec = exp(-dot(m_spec_d, m_spec_d) * 2.5) * 0.28;
-                    let m_rim = smoothstep(0.76, 0.98, md) * 0.12;
-                    let shaded_m = clamp(ic * m_ao * m_top + vec3<f32>(1.0) * (m_spec + m_rim), vec3<f32>(0.0), vec3<f32>(1.0));
-
-                    mini_rgb = mix(mini_rgb, shaded_m, m_mask);
-                    has_mini = clamp(has_mini + m_mask * (1.0 - has_mini), 0.0, 1.0);
-                }
+        // A mini's mask ends at radius 0.198 * 1.01, less than half the 0.43 slot pitch.
+        // Only the nearest slot can contribute color. Shadows have a separate, offset center.
+        var nearest = 0u;
+        var dist_sq = 4.0;
+        var shadow_sq = 4.0;
+        for (var i = 0u; i < count; i++) {
+            let delta = warped_p - MINI_SLOTS[i];
+            let d2 = dot(delta, delta);
+            if (d2 < dist_sq) {
+                dist_sq = d2;
+                nearest = i;
             }
+            let shadow = delta + vec2<f32>(0.0, 0.026);
+            shadow_sq = min(shadow_sq, dot(shadow, shadow));
+        }
+
+        let shadow_r = mini_r * 1.12;
+        let mini_shadow = exp(-shadow_sq / (shadow_r * shadow_r) * 2.8) * 0.30;
+        let md = sqrt(dist_sq) / mini_r;
+        let mask = 1.0 - smoothstep(0.91, 1.01, md);
+        var mini_rgb = vec3<f32>(0.0);
+        if (mask > 0.001) {
+            let local_m = (warped_p - MINI_SLOTS[nearest]) / mini_r;
+            let uv = vec2f(0.5) + local_m * vec2f(0.5, -0.5) / zoom;
+            let m_uv = clamp(uv, vec2f(0.008), vec2f(0.992));
+            let layer = i32(instances[in.instance_idx].mini_layers[nearest]);
+            let sampled_lin = textureSampleLevel(icon_array, icon_sampler, m_uv, layer, 2.0).rgb;
+            let ic = vibrant_icon(linear_to_srgb(sampled_lin), 0.10);
+            // Mini spherical orb shading + crisp subtle glossy highlight
+            let m_ao = 1.0 - 0.26 * pow(clamp(md, 0.0, 1.0), 2.1);
+            let m_top = 1.0 + 0.06 * local_m.y;
+            let m_spec_d = (local_m - vec2<f32>(-0.10, 0.48)) / vec2<f32>(0.50, 0.30);
+            let m_spec = exp(-dot(m_spec_d, m_spec_d) * 2.5) * 0.28;
+            let m_rim = smoothstep(0.76, 0.98, md) * 0.12;
+            let shaded_m = clamp(ic * m_ao * m_top + vec3<f32>(1.0) * (m_spec + m_rim), vec3<f32>(0.0), vec3<f32>(1.0));
+
+            mini_rgb = shaded_m * mask;
+            has_mini = mask;
         }
 
         // Apply inner shadow onto crystal shell before compositing mini-bubbles
@@ -188,9 +169,9 @@ fn fs_main(in: FolderOut) -> @location(0) vec4<f32> {
          0.58 - light_drift.y * 0.24 - in.rot_xy.x * 0.35,
     );
     let d_spec = (p - dome_spec_center) / vec2<f32>(0.54 * spec_sz, 0.26 * spec_sz);
-    let dome_glow = exp(-dot(d_spec, d_spec) * 2.20) * smoothstep(0.98, 0.56, r);
+    let dome_glow = exp(-dot(d_spec, d_spec) * 2.20) * (1.0 - smoothstep(0.56, 0.98, r));
     let upper_arc = smoothstep(0.34, 0.88, p.y)
-        * smoothstep(0.99, 0.78, r)
+        * (1.0 - smoothstep(0.78, 0.99, r))
         * (1.0 - smoothstep(0.0, 0.58, abs(p.x - light_drift.x * 0.25) * 0.90));
     let hover_spec_boost = 1.0 + in.hover_glow * 0.26 + in.merge_highlight * 0.40;
     let mini_attenuation = mix(1.0, 0.42, has_mini);
@@ -199,7 +180,7 @@ fn fs_main(in: FolderOut) -> @location(0) vec4<f32> {
     let h_vec = normalize(key_dir + v);
     let clearcoat = pow(max(0.0, dot(n, h_vec)), 54.0 / spec_sz) * 0.26 * scene.specular_intensity * hover_spec_boost * mini_attenuation;
 
-    let lower_arc = smoothstep(-0.22, -0.88, p.y) * smoothstep(0.55, 0.95, r) * smoothstep(1.01, 0.92, r);
+    let lower_arc = (1.0 - smoothstep(-0.88, -0.22, p.y)) * smoothstep(0.55, 0.95, r) * (1.0 - smoothstep(0.92, 1.01, r));
     let bottom_bounce = lower_arc * 0.38 * scene.bottom_bounce_glow * (1.0 + in.hover_glow * 0.22);
 
     let rim_catch = smoothstep(0.76, 0.99, r)
@@ -216,13 +197,12 @@ fn fs_main(in: FolderOut) -> @location(0) vec4<f32> {
     // Bright icy-white merge halo or keyboard focus ring
     let ring_w = max(in.focus_ring * 0.85, in.merge_highlight);
     if (ring_w > 0.01) {
-        let ring = smoothstep(0.84, 0.95, r) * smoothstep(1.01, 0.95, r);
+        let ring = smoothstep(0.84, 0.95, r) * (1.0 - smoothstep(0.95, 1.01, r));
         final_rgb = mix(final_rgb, vec3<f32>(0.96, 0.99, 1.0), ring * ring_w);
         final_alpha = clamp(final_alpha + ring * 0.35 * ring_w, 0.0, 1.0);
     }
 
     final_rgb = clamp(final_rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     let out_a = clamp(final_alpha * in.alpha, 0.0, 1.0);
-    let out_rgb = select(final_rgb, srgb_to_linear(final_rgb), scene.target_is_srgb > 0.5);
-    return vec4<f32>(out_rgb * out_a, out_a);
+    return output_color(final_rgb, out_a);
 }

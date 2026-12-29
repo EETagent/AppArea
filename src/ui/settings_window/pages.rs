@@ -611,16 +611,30 @@ impl<'a, 'frame> PageRows<'a, 'frame> {
                 s.hotkeys[slot] = key;
             }
         }
-        for (i, title) in [l10n.primary_hotkey(), l10n.secondary_hotkey()].into_iter().enumerate() {
+        for (i, title) in [l10n.primary_hotkey(), l10n.secondary_hotkey()]
+            .into_iter()
+            .enumerate()
+        {
             let editor = &self.ui.input.shortcuts;
             let recording = editor.recording == Some(i);
             let value = match s.hotkeys[i] {
                 _ if recording => l10n.record_hotkey().to_owned(),
                 None => l10n.status_off().to_owned(),
                 Some(key) if editor.active.contains(&key) => crate::ui::hotkey::label(key),
-                Some(key) => format!("{} · {}", crate::ui::hotkey::label(key), l10n.unavailable_hotkey()),
+                Some(key) => format!(
+                    "{} · {}",
+                    crate::ui::hotkey::label(key),
+                    l10n.unavailable_hotkey()
+                ),
             };
-            if self.row(RowIconKind::Grid, title, Some(&value), None, false, recording) {
+            if self.row(
+                RowIconKind::Grid,
+                title,
+                Some(&value),
+                None,
+                false,
+                recording,
+            ) {
                 self.ui.input.shortcuts.recording = Some(i);
                 self.ui.input.shortcuts.invalid = false;
                 self.ui.input.shortcuts.conflict = false;
@@ -652,8 +666,16 @@ impl<'a, 'frame> PageRows<'a, 'frame> {
         );
         self.shortcuts(s, l10n);
         self.heading(l10n.launch_at_login());
-        self.checkbox(RowIconKind::Developer, l10n.start_hidden(), &mut s.start_hidden);
-        let login = if cfg!(target_os = "macos") { l10n.login_items() } else { l10n.login_settings() };
+        self.checkbox(
+            RowIconKind::Developer,
+            l10n.start_hidden(),
+            &mut s.start_hidden,
+        );
+        let login = if cfg!(target_os = "macos") {
+            l10n.login_items()
+        } else {
+            l10n.login_settings()
+        };
         if self.action(login) {
             self.ui.input.login_failed = false;
             commands.push(SettingsCommand::OpenLoginSettings);

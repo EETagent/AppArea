@@ -29,10 +29,10 @@ use crate::renderer::mipmap::MipmapGenerator;
 use crate::renderer::text::LabelRenderer;
 use crate::renderer::texture_array::IconTextureArray;
 
-// Compose WGSL at compile time. Each instanced shader uses the same scene uniform layout.
-macro_rules! scene_shader {
+// Every launcher shader shares the output transfer function.
+macro_rules! launcher_shader {
     ($($file:literal),+) => {
-        concat!(include_str!("../../assets/shaders/scene.wgsl"),
+        concat!(include_str!("../../assets/shaders/color.wgsl"),
             $(include_str!(concat!("../../assets/shaders/", $file, ".wgsl")),)+)
     };
 }
@@ -61,8 +61,6 @@ pub struct WaveUniforms {
     pub glow_color: [f32; 4],
     pub bottom_color: [f32; 4],
     pub ribbon_tint: [f32; 4],
-    pub target_is_srgb: f32,
-    pub _pad: [f32; 3],
 }
 
 #[repr(C)]
@@ -80,8 +78,7 @@ pub struct SceneUniforms {
     pub back_frost_opacity: f32,
     pub icon_crop_zoom: f32,
     pub icon_vibrancy: f32,
-    pub target_is_srgb: f32,
-    pub _pad0: f32,
+    pub _pad: [f32; 2],
     pub theme_tint: [f32; 4],
     pub theme_deep: [f32; 4],
 }
@@ -115,19 +112,18 @@ pub struct CoinTransform {
     pub scale: f32,
     pub alpha: f32,
     pub hover_glow: f32,
-    pub rot_x: f32,
-    pub rot_y: f32,
-    pub rot_z: f32,
+    pub rot_xy: [f32; 2],
     pub z_slice_base: f32,
     pub z_slice_width: f32,
     pub focus_ring: f32,
+    pub rotation: [f32; 9],
 }
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct BubbleInstance {
     pub transform: CoinTransform,
-    pub is_echo_shell: f32,
+    pub _pad: u32,
     pub icon_layer: u32,
 }
 
@@ -210,7 +206,7 @@ impl ScenePass<'_, '_> {
         self.pass.set_bind_group(0, &instances.bind_group, &[]);
         let range = 0..count as u32;
         match pipeline.geometry {
-            Geometry::Quad => self.pass.draw(0..6, range),
+            Geometry::Quad => self.pass.draw(0..4, range),
             Geometry::Wave | Geometry::FolderSphere => self.pass.draw(0..3, range),
             Geometry::Bubble | Geometry::Folder | Geometry::Burst => {
                 self.pass.set_bind_group(1, self.icons, &[]);
@@ -512,10 +508,10 @@ impl LauncherRenderer {
             make_pipeline(device, label, module, layout, geometry, color_format, cache)
         };
         let flat = |label, source| make(label, &shader(label, source), Geometry::Quad);
-        let wave = shader("Wave", include_str!("../../assets/shaders/wave.wgsl"));
-        let bubble = shader("Bubble", scene_shader!("coin", "bubble"));
-        let folder = shader("Folder", scene_shader!("coin", "folder_bubble"));
-        let sphere = shader("Folder Sphere", scene_shader!("folder_sphere"));
+        let wave = shader("Wave", launcher_shader!("wave"));
+        let bubble = shader("Bubble", launcher_shader!("scene", "coin", "bubble"));
+        let folder = shader("Folder", launcher_shader!("scene", "coin", "folder_bubble"));
+        let sphere = shader("Folder Sphere", launcher_shader!("scene", "folder_sphere"));
 
         let storage = StorageFactory {
             device,
@@ -530,14 +526,14 @@ impl LauncherRenderer {
             icon_array,
             labels,
             wave_pipeline: make("Wave", &wave, Geometry::Wave),
-            ripple_pipeline: flat("Ripples", scene_shader!("ripple")),
-            shadow_pipeline: flat("Shadows", scene_shader!("shadow")),
+            ripple_pipeline: flat("Ripples", launcher_shader!("scene", "ripple")),
+            shadow_pipeline: flat("Shadows", launcher_shader!("scene", "shadow")),
             bubble_pipeline: make("Bubbles", &bubble, Geometry::Bubble),
             folder_bubble_pipeline: make("Closed folders", &folder, Geometry::Folder),
             folder_sphere_pipeline: make("Open folder", &sphere, Geometry::FolderSphere),
-            chrome_pipeline: flat("Chrome", scene_shader!("vita_chrome")),
+            chrome_pipeline: flat("Chrome", launcher_shader!("scene", "vita_chrome")),
             burst_pipeline: make("Launch burst", &bubble, Geometry::Burst),
-            dots_pipeline: flat("Page dots", scene_shader!("dots")),
+            dots_pipeline: flat("Page dots", launcher_shader!("scene", "dots")),
             wave_uniform_buf,
             wave_bind_group,
             ripples: storage.create("Ripple Instances", 16),
@@ -593,7 +589,10 @@ impl LauncherRenderer {
                         sample_count: MSAA_SAMPLE_COUNT,
                         dimension: TextureDimension::D2,
                         format,
-                        usage: TextureUsages::RENDER_ATTACHMENT,
+                        // Only the resolve target survives the pass. Tile GPUs can keep both
+                        // multisampled attachments in tile memory.
+                        usage: TextureUsages::RENDER_ATTACHMENT
+                            | TextureUsages::TRANSIENT_ATTACHMENT,
                         view_formats: &[],
                     })
                     .create_view(&TextureViewDescriptor::default())
@@ -737,7 +736,10 @@ fn make_pipeline(
         fragment: Some(FragmentState {
             module: shader,
             entry_point: Some(fragment),
-            compilation_options: PipelineCompilationOptions::default(),
+            compilation_options: PipelineCompilationOptions {
+                constants: &[("TARGET_IS_SRGB", f64::from(color_format.is_srgb()))],
+                ..Default::default()
+            },
             targets: &[Some(ColorTargetState {
                 format: color_format,
                 blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
@@ -745,6 +747,11 @@ fn make_pipeline(
             })],
         }),
         primitive: PrimitiveState {
+            topology: if matches!(geometry, Geometry::Quad) {
+                wgpu::PrimitiveTopology::TriangleStrip
+            } else {
+                wgpu::PrimitiveTopology::TriangleList
+            },
             cull_mode: coin.then_some(Face::Back),
             ..Default::default()
         },
@@ -762,13 +769,13 @@ mod tests {
 
     #[test]
     fn gpu_buffer_strides_match_wgsl() {
-        assert_eq!(size_of::<WaveUniforms>(), 160);
+        assert_eq!(size_of::<WaveUniforms>(), 144);
         assert_eq!(size_of::<SceneUniforms>(), 96);
         assert_eq!(size_of::<RippleInstance>(), 32);
         assert_eq!(size_of::<ShadowInstance>(), 32);
-        assert_eq!(size_of::<CoinTransform>(), 56);
-        assert_eq!(size_of::<BubbleInstance>(), 64);
-        assert_eq!(size_of::<FolderBubbleInstance>(), 112);
+        assert_eq!(size_of::<CoinTransform>(), 88);
+        assert_eq!(size_of::<BubbleInstance>(), 96);
+        assert_eq!(size_of::<FolderBubbleInstance>(), 144);
         assert_eq!(size_of::<FolderSphereInstance>(), 16);
         assert_eq!(size_of::<ChromeInstance>(), 48);
         assert_eq!(size_of::<DotInstance>(), 32);

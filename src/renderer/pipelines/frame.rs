@@ -1,3 +1,5 @@
+use glam::Mat3;
+
 use super::{
     BubbleInstance, ChromeInstance, CoinTransform, DotInstance, FolderBubbleInstance,
     FolderSphereInstance, LauncherRenderer, RippleInstance, SceneUniforms, ShadowInstance,
@@ -123,11 +125,7 @@ impl BubbleGrid<'_> {
         let top =
             st.screen_center.y + st.radius * f64::from(st.scale * st.squash_y) + self.label_gap;
         LabelDrawRequest {
-            app_id: if self.in_folder {
-                format!("__folder_mem_{}", st.app_id).into()
-            } else {
-                st.app_id.into()
-            },
+            app_id: st.app_id.into(),
             text: st.name.into(),
             center_x_px: (st.screen_center.x * self.scale) as f32,
             top_y_px: (top * self.scale) as f32,
@@ -160,7 +158,6 @@ impl LauncherRenderer {
             current.lerp(&target, blend)
         });
         self.active_palette = Some(palette);
-        let target_is_srgb = f32::from(self.color_format.is_srgb());
         let rgba = |[r, g, b]: [f32; 3]| [r, g, b, 1.0];
 
         let extra_page_hue = if settings.per_page_hue_shift {
@@ -190,8 +187,6 @@ impl LauncherRenderer {
             glow_color: rgba(palette.glow_color),
             bottom_color: rgba(palette.bottom_color),
             ribbon_tint: rgba(palette.ribbon_tint),
-            target_is_srgb,
-            _pad: [0.0; 3],
         };
         queue.write_buffer(&self.wave_uniform_buf, 0, bytemuck::bytes_of(&wave_u));
 
@@ -214,8 +209,7 @@ impl LauncherRenderer {
             back_frost_opacity: settings.back_frost_opacity as f32,
             icon_crop_zoom: settings.icon_crop_zoom as f32,
             icon_vibrancy: settings.icon_vibrancy as f32,
-            target_is_srgb,
-            _pad0: 0.0,
+            _pad: [0.0; 2],
             theme_tint,
             theme_deep: wave_u.top_color,
         };
@@ -803,9 +797,12 @@ impl LauncherRenderer {
                 scale: st.scale,
                 alpha: st.alpha,
                 hover_glow: st.hover_glow,
-                rot_x: st.rot_x,
-                rot_y: st.rot_y,
-                rot_z: st.rot_z,
+                rot_xy: [st.rot_x, st.rot_y],
+                // Build Rz * Ry * Rx once for the whole mesh, including all burst shells.
+                rotation: (Mat3::from_rotation_z(st.rot_z)
+                    * Mat3::from_rotation_y(st.rot_y)
+                    * Mat3::from_rotation_x(st.rot_x))
+                .to_cols_array(),
                 z_slice_base: far - (index + 1) as f32 * span,
                 z_slice_width: span * 0.82,
                 focus_ring: f32::from(st.is_focused),
@@ -835,7 +832,7 @@ impl LauncherRenderer {
                     bubbles.push(BubbleInstance {
                         transform,
                         icon_layer,
-                        is_echo_shell: 0.0,
+                        _pad: 0,
                     });
                 }
             }
@@ -871,7 +868,7 @@ fn push_burst_shells(
                 ..base
             },
             icon_layer,
-            is_echo_shell: 1.0,
+            _pad: 0,
         });
     }
 }
