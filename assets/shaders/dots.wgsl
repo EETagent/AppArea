@@ -1,7 +1,7 @@
 // Instanced Left-Edge PS Vita Glowing Page Indicator Dots (1 draw call)
 
 struct DotInstance {
-    rect_px: vec4<f32>,   // x, y (top-left), w, h
+    rect_px: vec4f,   // x, y (top-left), w, h
     alpha: f32,
     active_weight: f32,
     _pad0: f32,
@@ -12,8 +12,8 @@ struct DotInstance {
 var<storage, read> instances: array<DotInstance>;
 
 struct DotOut {
-    @builtin(position) position: vec4<f32>,
-    @location(0) uv: vec2<f32>,
+    @builtin(position) position: vec4f,
+    @location(0) uv: vec2f,
     @location(1) @interpolate(flat) alpha: f32,
     @location(2) @interpolate(flat) active_weight: f32,
 };
@@ -23,33 +23,26 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
     let inst = instances[iid];
     let uv = quad_uv(vid);
     let px = inst.rect_px.xy + uv * inst.rect_px.zw;
-    var out: DotOut;
-    out.position = vec4<f32>(screen_ndc(px), 0.02, 1.0);
-    out.uv = uv;
-    out.alpha = inst.alpha;
-    out.active_weight = inst.active_weight;
-    return out;
+    return DotOut(vec4f(screen_ndc(px), 0.02, 1.0), uv, inst.alpha, saturate(inst.active_weight));
 }
 
 @fragment
-fn fs_main(in: DotOut) -> @location(0) vec4<f32> {
-    let p = in.uv * 2.0 - vec2<f32>(1.0);
+fn fs_main(in: DotOut) -> @location(0) vec4f {
+    let p = in.uv * 2.0 - vec2f(1.0);
     let d = length(p);
-    let active_w = clamp(in.active_weight, 0.0, 1.0);
 
     let core_r = 0.33;
     let ring_stroke = 1.0 - smoothstep(0.025, 0.095, abs(d - core_r));
     let inner_tint = (1.0 - smoothstep(core_r - 0.06, core_r, d)) * 0.16;
     let inactive_alpha = clamp(ring_stroke * 0.62 + inner_tint, 0.0, 0.72);
-    let inactive_col = vec3<f32>(0.86, 0.93, 1.0);
+    let inactive_col = vec3f(0.86, 0.93, 1.0);
 
     let solid_core = 1.0 - smoothstep(core_r - 0.03, core_r + 0.07, d);
-    let bd = d / 0.56;
-    let bloom = gaussian(bd) * 0.75;
-    let active_alpha = clamp(solid_core + bloom * 0.78, 0.0, 1.0);
-    let active_col = vec3<f32>(1.0, 1.0, 1.0);
+    let bloom = gaussian(d / 0.56) * 0.75;
+    let active_alpha = saturate(solid_core + bloom * 0.78);
+    let active_col = vec3f(1.0, 1.0, 1.0);
 
-    let out_a = mix(inactive_alpha, active_alpha, active_w) * in.alpha;
-    let col = mix(inactive_col, active_col, active_w);
+    let out_a = mix(inactive_alpha, active_alpha, in.active_weight) * in.alpha;
+    let col = mix(inactive_col, active_col, in.active_weight);
     return output_color(col, out_a);
 }

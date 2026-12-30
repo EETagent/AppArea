@@ -514,6 +514,19 @@ mod tests {
     }
 
     #[test]
+    fn wave_strip_has_even_coverage_at_fractional_scale() {
+        let settings = VitaSettings::default();
+        let mut engine = VitaPhysicsEngine::new();
+        engine.background_alpha = 0.5;
+        // Odd dimensions put strip boundaries inside pixels. A gap or double blend changes alpha.
+        let rgba = HeadlessExporter::new()
+            .unwrap()
+            .render_to_rgba(773, 431, 1.5, &engine, &settings, &ThemeRegistry::default())
+            .unwrap();
+        assert!(rgba.chunks_exact(4).all(|px| (127..=128).contains(&px[3])));
+    }
+
+    #[test]
     fn opaque_wave_preserves_colors_on_srgb_unorm_and_display_p3() {
         let settings = VitaSettings {
             hue_shift: -45.0,

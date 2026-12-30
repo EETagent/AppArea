@@ -28,6 +28,10 @@ use crate::renderer::text::LabelRenderer;
 use crate::renderer::texture_array::IconTextureArray;
 use crate::renderer::{ColorTarget, RendererError};
 
+// A vertical strip shares each crest sample across the full viewport height.
+const WAVE_SEGMENTS: u32 = 128;
+const WAVE_VERTICES: u32 = 2 * (WAVE_SEGMENTS + 1);
+
 // Every launcher shader shares the output transfer function.
 macro_rules! launcher_shader {
     ($($file:literal),+) => {
@@ -206,7 +210,8 @@ impl ScenePass<'_, '_> {
         let range = 0..count as u32;
         match pipeline.geometry {
             Geometry::Quad => self.pass.draw(0..4, range),
-            Geometry::Wave | Geometry::FolderSphere => self.pass.draw(0..3, range),
+            Geometry::Wave => self.pass.draw(0..WAVE_VERTICES, range),
+            Geometry::FolderSphere => self.pass.draw(0..3, range),
             Geometry::Bubble | Geometry::Folder | Geometry::Burst => {
                 self.pass.set_bind_group(1, self.icons, &[]);
                 self.pass
@@ -374,7 +379,7 @@ impl LauncherRenderer {
             label: Some("Wave BGL"),
             entries: &[BindGroupLayoutEntry {
                 binding: 0,
-                visibility: ShaderStages::FRAGMENT,
+                visibility: ShaderStages::VERTEX_FRAGMENT,
                 ty: BindingType::Buffer {
                     ty: BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -531,7 +536,7 @@ impl LauncherRenderer {
             bubble_pipeline: make("Bubbles", &bubble, Geometry::Bubble),
             folder_bubble_pipeline: make("Closed folders", &folder, Geometry::Folder),
             folder_sphere_pipeline: make("Open folder", &sphere, Geometry::FolderSphere),
-            chrome_pipeline: flat("Chrome", launcher_shader!("scene", "vita_chrome")),
+            chrome_pipeline: flat("Chrome", launcher_shader!("scene", "sdf", "vita_chrome")),
             burst_pipeline: make("Launch burst", &bubble, Geometry::Burst),
             dots_pipeline: flat("Page dots", launcher_shader!("scene", "dots")),
             wave_uniform_buf,
@@ -658,7 +663,7 @@ impl LauncherRenderer {
             if physics.background_alpha > 0.001 {
                 pass.set_pipeline(&self.wave_pipeline.raw);
                 pass.set_bind_group(0, &self.wave_bind_group, &[]);
-                pass.draw(0..3, 0..1);
+                pass.draw(0..WAVE_VERTICES, 0..1);
             }
 
             // Compositing order matters for translucent folders, badges and the launch burst.
@@ -724,13 +729,18 @@ fn make_pipeline(
     } else {
         "fs_main"
     };
+    let segments =
+        matches!(geometry, Geometry::Wave).then_some(("WAVE_SEGMENTS", f64::from(WAVE_SEGMENTS)));
     let raw = device.create_render_pipeline(&RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
         vertex: VertexState {
             module: shader,
             entry_point: Some("vs_main"),
-            compilation_options: PipelineCompilationOptions::default(),
+            compilation_options: PipelineCompilationOptions {
+                constants: segments.as_slice(),
+                ..Default::default()
+            },
             buffers: if coin { &buffers } else { &[] },
         },
         fragment: Some(FragmentState {
@@ -747,7 +757,7 @@ fn make_pipeline(
             })],
         }),
         primitive: PrimitiveState {
-            topology: if matches!(geometry, Geometry::Quad) {
+            topology: if matches!(geometry, Geometry::Quad | Geometry::Wave) {
                 wgpu::PrimitiveTopology::TriangleStrip
             } else {
                 wgpu::PrimitiveTopology::TriangleList

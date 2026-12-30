@@ -1,8 +1,8 @@
 // Sony PS Vita LiveArea Silk Wave Backdrop + Drifting Bokeh Light Motes
-// Single fullscreen triangle draw call inside the 4x MSAA + Depth32Float RenderPass.
+// Each pair of vertices shares a horizontal sample. The rasterizer interpolates between samples.
 
 struct WaveUniforms {
-    viewport_size: vec2<f32>,
+    viewport_size: vec2f,
     time: f32,
     scroll_offset: f32,
     bg_alpha: f32,
@@ -13,198 +13,157 @@ struct WaveUniforms {
     wave_amplitude: f32,
     wave_glow: f32,
     scroll_parallax: f32,
-    gyro_offset: vec2<f32>,
+    gyro_offset: vec2f,
     motes_intensity: f32,
     gyro_strength: f32,
-    top_color: vec4<f32>,
-    mid_color: vec4<f32>,
-    glow_color: vec4<f32>,
-    bottom_color: vec4<f32>,
-    ribbon_tint: vec4<f32>,
+    top_color: vec4f,
+    mid_color: vec4f,
+    glow_color: vec4f,
+    bottom_color: vec4f,
+    ribbon_tint: vec4f,
 };
 
 @group(0) @binding(0)
 var<uniform> u: WaveUniforms;
 
-struct FullscreenOut {
-    @builtin(position) position: vec4<f32>,
-    @location(0) uv: vec2<f32>,
+override WAVE_SEGMENTS: f32 = 128.0;
+
+struct WaveOut {
+    @builtin(position) position: vec4f,
+    @location(0) uv: vec2f,
+    @location(1) height: vec4f,
+    @location(2) glint: vec4f,
+    @location(3) horizon: vec2f,
+    @location(4) phase: vec4f,
+    @location(5) @interpolate(flat) drift: vec4f,
 };
 
-@vertex
-fn vs_main(@builtin(vertex_index) vid: u32) -> FullscreenOut {
-    var pos = array<vec2<f32>, 3>(
-        vec2<f32>(-1.0, -1.0),
-        vec2<f32>( 3.0, -1.0),
-        vec2<f32>(-1.0,  3.0)
-    );
-    let p = pos[vid];
-    var out: FullscreenOut;
-    out.position = vec4<f32>(p, 0.999, 1.0);
-    out.uv = p * 0.5 + vec2<f32>(0.5, 0.5);
-    return out;
+fn mote_drift(t: f32, phase: f32, depth: f32) -> vec2f {
+    let gyro = u.gyro_offset * u.gyro_strength;
+    let scroll = u.scroll_offset * u.scroll_parallax;
+    return vec2f(sin(t * 0.14 + phase) * 0.35 + gyro.x * 0.16 * depth,
+                 gyro.y * 0.12 * depth - (t * (0.14 / depth) + scroll * (0.45 * depth)));
 }
 
-fn apply_hue_sat_bright(col: vec3<f32>, hue_rad: f32, sat: f32, bright: f32) -> vec3<f32> {
-    if (hue_rad == 0.0 && sat == 1.0 && bright == 1.0) {
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> WaveOut {
+    const PHASE = vec4f(0.4, 2.1, 4.2, 5.5);
+    const FREQ = vec4f(3.1, 2.5, 3.8, 2.1);
+    const SPEED = vec4f(0.26, -0.21, 0.19, -0.16);
+    let uv = vec2f(f32(vid >> 1u) / WAVE_SEGMENTS, f32(vid & 1u));
+    let t = u.time * u.wave_speed;
+    let x = uv.x + u.gyro_offset.x * 0.032 * u.gyro_strength;
+    let amp = u.wave_amplitude * vec4f(1.0, 1.12, 0.94, 0.85);
+    let height = vec4f(0.435, 0.370, 0.305, 0.245)
+        + sin(x * FREQ + t * SPEED + PHASE) * (0.048 * amp)
+        + sin(x * vec4f(5.4, 4.7, 6.2, 3.9) - t * vec4f(0.17, 0.14, -0.15, 0.12) + PHASE * 1.7) * (0.026 * amp)
+        + cos(x * (FREQ * 0.55) + t * (SPEED * 0.6) + PHASE * 0.6) * (0.018 * amp);
+    let glint = 0.65 + 0.35 * sin(x * 3.2 + t * 0.5 + PHASE);
+    let phase = x * (FREQ * 1.35) + t * (SPEED * 0.85) + PHASE;
+    let center = 0.30 + 0.032 * sin(x * 2.2 - t * 0.18);
+    let bloom_d = (uv.x - (0.26 - u.gyro_offset.x * 0.08 * u.gyro_strength)) / 0.44;
+    let bloom = 0.84 + 0.30 * exp(-bloom_d * bloom_d);
+    let drift = vec4f(mote_drift(t, 0.0, 1.0), mote_drift(t, 2.1, 1.65));
+    return WaveOut(vec4f(uv * 2.0 - 1.0, 0.999, 1.0), uv, height, glint, vec2f(center, bloom), phase, drift);
+}
+
+fn grade(col: vec3f) -> vec3f {
+    if (u.hue_shift_rad == 0.0 && u.saturation == 1.0 && u.brightness == 1.0) {
         return saturate(col);
     }
-    let k = vec3<f32>(0.57735027);
-    let cos_a = cos(hue_rad);
-    let sin_a = sin(hue_rad);
-    let rotated = col * cos_a + cross(k, col) * sin_a + k * dot(k, col) * (1.0 - cos_a);
-    let luma = dot(rotated, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let saturated = mix(vec3<f32>(luma), rotated, sat);
-    return clamp(saturated * bright, vec3<f32>(0.0), vec3<f32>(1.0));
+    let k = vec3f(0.57735027);
+    let c = cos(u.hue_shift_rad);
+    let rotated = col * c + cross(k, col) * sin(u.hue_shift_rad) + k * dot(k, col) * (1.0 - c);
+    let luma = dot(rotated, vec3f(0.2126, 0.7152, 0.0722));
+    return saturate(mix(vec3f(luma), rotated, u.saturation) * u.brightness);
 }
 
-fn hash12(p: vec2<f32>) -> f32 {
-    var p3 = fract(vec3<f32>(p.x, p.y, p.x) * 0.1031);
-    p3 += vec3<f32>(dot(p3, p3.yzx + vec3<f32>(33.33)));
-    return fract((p3.x + p3.y) * p3.z);
+fn hash_seed(p: vec3f) -> vec3f {
+    let v = fract(p);
+    return v + dot(v, v.yzx + 33.33);
 }
 
-fn hash22(p: vec2<f32>) -> vec2<f32> {
-    var p3 = fract(vec3<f32>(p.x, p.y, p.x) * vec3<f32>(0.1031, 0.1030, 0.0973));
-    p3 += vec3<f32>(dot(p3, p3.yzx + vec3<f32>(33.33)));
-    return fract((p3.xx + p3.yz) * p3.zy);
+fn ribbons(d: vec4f, glint: vec4f, phase: vec4f) -> vec2f {
+    // Above the mist only an edge tail below exp(-25) remains.
+    if (all(d <= vec4f(-0.18))) { return vec2f(0.0); }
+    // Below each crest only the body decays. Above it only the mist decays.
+    let decay = exp(min(-d * vec4f(5.4, 4.6, 6.1, 7.0), d * 14.5));
+    let fold = 0.74 + 0.26 * sin(phase + d * 5.2);
+    let below = d > vec4f(0.0);
+    let body = smoothstep(vec4f(-0.025), vec4f(0.012), d) * select(vec4f(1.0), decay, below) * fold;
+    let mist = select(decay, vec4f(1.0), below) * (1.0 - smoothstep(vec4f(-0.01), vec4f(0.18), -d)) * 0.26;
+    let edge = exp(-abs(d) * 140.0) * glint;
+    return vec2f(dot(body + mist, vec4f(0.32, 0.36, 0.26, 0.18)),
+                 dot(edge, vec4f(0.24, 0.26, 0.19, 0.13)));
 }
 
-fn evaluate_silk_ribbon(
-    x: f32,
-    y: f32,
-    t: f32,
-    base_height: f32,
-    freq_a: f32,
-    freq_b: f32,
-    speed_a: f32,
-    speed_b: f32,
-    amp: f32,
-    drape_falloff: f32,
-    phase_offset: f32,
-) -> vec2<f32> {
-    // Above the highest crest plus mist, only an edge tail below exp(-25) remains.
-    if (y >= base_height + 0.092 * amp + 0.18) {
-        return vec2<f32>(0.0);
-    }
-    let h = base_height
-        + sin(x * freq_a + t * speed_a + phase_offset) * (0.048 * amp)
-        + sin(x * freq_b - t * speed_b + phase_offset * 1.7) * (0.026 * amp)
-        + cos((x * (freq_a * 0.55) + t * (speed_a * 0.6)) + phase_offset * 0.6) * (0.018 * amp);
+fn mote(p: vec2f, cell_offset: f32, radius_scale: f32, t: f32) -> f32 {
+    let cell = floor(p) + vec2f(cell_offset, 19.0);
+    let seed = hash_seed(cell.xyx * vec3f(0.1031, 0.1030, 0.0973));
+    let rnd = fract((seed.xx + seed.yz) * seed.zy);
+    if (rnd.x <= 0.62) { return 0.0; }
 
-    let d_below = h - y;
-    let fold_mod = 0.74 + 0.26 * sin(x * (freq_a * 1.35) + d_below * 5.2 + t * (speed_a * 0.85) + phase_offset);
-    let body = smoothstep(-0.025, 0.012, d_below) * exp(-max(0.0, d_below) * drape_falloff) * fold_mod;
-    let upper_mist = exp(-max(0.0, -d_below) * 14.5) * (1.0 - smoothstep(-0.01, 0.18, -d_below)) * 0.26;
-    let edge_line = exp(-abs(d_below) * 140.0) * (0.65 + 0.35 * sin(x * 3.2 + t * 0.5 + phase_offset));
-
-    return vec2<f32>(body + upper_mist, edge_line);
-}
-
-fn evaluate_floating_motes(uv: vec2<f32>, aspect: f32, t: f32, scroll_offset: f32, gyro: vec2<f32>) -> f32 {
-    var accum = 0.0;
-
-    for (var layer: i32 = 0; layer < 2; layer = layer + 1) {
-        let depth = select(1.65, 1.0, layer == 0);
-        let grid_scale = select(10.5, 6.5, layer == 0);
-        var p = vec2<f32>(uv.x * aspect, uv.y) * grid_scale;
-        p.x += sin(t * 0.14 + f32(layer) * 2.1) * 0.35 + gyro.x * 0.16 * depth;
-        p.y -= t * (0.14 / depth) + scroll_offset * (0.45 * depth) - gyro.y * 0.12 * depth;
-
-        let cell = floor(p);
-        let f = fract(p) - vec2<f32>(0.5);
-
-        let rnd = hash22(cell + vec2<f32>(f32(layer) * 37.0, 19.0));
-        if (rnd.x > 0.62) {
-            var jitter = (rnd - vec2<f32>(0.5)) * 0.62;
-            jitter.x += sin(t * (0.5 + rnd.y) + rnd.x * 20.0) * 0.08;
-            jitter.y += cos(t * (0.4 + rnd.x) + rnd.y * 20.0) * 0.08;
-
-            let d = length(f - jitter);
-            let radius = mix(0.032, 0.095, rnd.y) * select(0.78, 1.15, layer == 0);
-            let twinkle = 0.55 + 0.45 * sin(t * (1.2 + rnd.x * 2.4) + rnd.y * 31.4);
-
-            let denom = max(0.015, radius * 1.4);
-            let bd = d / denom;
-            let bokeh = (1.0 - smoothstep(radius * 0.25, radius, d)) * 0.55 + exp(-(bd * bd)) * 0.45;
-            accum += bokeh * twinkle * select(0.12, 0.20, layer == 0);
-        }
-    }
-
-    let vertical_mask = smoothstep(0.02, 0.25, uv.y) * (1.0 - smoothstep(0.32, 0.95, uv.y));
-    return accum * vertical_mask;
+    let jitter = (rnd - 0.5) * 0.62 + 0.08 * vec2f(
+        sin(t * (0.5 + rnd.y) + rnd.x * 20.0),
+        cos(t * (0.4 + rnd.x) + rnd.y * 20.0));
+    let d = length(fract(p) - 0.5 - jitter);
+    let radius = mix(0.032, 0.095, rnd.y) * radius_scale;
+    let twinkle = 0.55 + 0.45 * sin(t * (1.2 + rnd.x * 2.4) + rnd.y * 31.4);
+    let bd = d / (radius * 1.4);
+    let bokeh = (1.0 - smoothstep(radius * 0.25, radius, d)) * 0.55 + exp(-bd * bd) * 0.45;
+    return bokeh * twinkle;
 }
 
 @fragment
-fn fs_main(in: FullscreenOut) -> @location(0) vec4<f32> {
+fn fs_main(in: WaveOut) -> @location(0) vec4f {
     let uv = in.uv;
     let t = u.time * u.wave_speed;
 
-    let gyro_x = u.gyro_offset.x * 0.032 * u.gyro_strength;
     let gyro_y = u.gyro_offset.y * 0.024 * u.gyro_strength;
     let parallax = clamp(u.scroll_offset * 0.032 * u.scroll_parallax, -0.20, 0.20);
     let y = uv.y + parallax - gyro_y;
-    let x = uv.x + gyro_x;
 
     // 1. Multi-stop Sony LiveArea sky-to-ocean vertical gradient
-    var base_col: vec3<f32>;
+    var base_col: vec3f;
     if (y > 0.44) {
-        let k = max(0.0, smoothstep(0.44, 0.98, y));
+        let k = smoothstep(0.44, 0.98, y);
         base_col = mix(u.mid_color.rgb, u.top_color.rgb, pow(k, 0.85));
     } else if (y > 0.22) {
-        let k = max(0.0, smoothstep(0.22, 0.44, y));
+        let k = smoothstep(0.22, 0.44, y);
         base_col = mix(u.glow_color.rgb * 0.86, u.mid_color.rgb, pow(k, 1.05));
     } else {
-        let k = max(0.0, smoothstep(0.0, 0.22, y));
+        let k = smoothstep(0.0, 0.22, y);
         base_col = mix(u.bottom_color.rgb, u.glow_color.rgb * 0.86, pow(k, 0.92));
     }
 
     // Broad luminous horizon atmospheric band
-    let horizon_center = 0.30 + 0.032 * sin(x * 2.2 - t * 0.18);
-    let horizon_d = (y - horizon_center) / 0.155;
-    let horizon_band = exp(-(horizon_d * horizon_d));
-    let bloom_center_x = 0.26 - u.gyro_offset.x * 0.08 * u.gyro_strength;
-    let bloom_d = (uv.x - bloom_center_x) / 0.44;
-    let side_bloom = 0.84 + 0.30 * exp(-(bloom_d * bloom_d));
-    let horizon_mix = clamp(horizon_band * 0.68 * side_bloom * u.wave_glow, 0.0, 1.0);
+    let horizon_d = (y - in.horizon.x) / 0.155;
+    let horizon_band = exp(-horizon_d * horizon_d);
+    let horizon_mix = saturate(horizon_band * 0.68 * in.horizon.y * u.wave_glow);
     base_col = mix(base_col, u.glow_color.rgb, horizon_mix);
 
     // 2. Four intersecting silk wave ribbons
-    let amp = u.wave_amplitude;
-    let r1 = evaluate_silk_ribbon(x, y, t, 0.435, 3.1, 5.4,  0.26,  0.17, amp,        5.4, 0.4);
-    let r2 = evaluate_silk_ribbon(x, y, t, 0.370, 2.5, 4.7, -0.21,  0.14, amp * 1.12, 4.6, 2.1);
-    let r3 = evaluate_silk_ribbon(x, y, t, 0.305, 3.8, 6.2,  0.19, -0.15, amp * 0.94, 6.1, 4.2);
-    let r4 = evaluate_silk_ribbon(x, y, t, 0.245, 2.1, 3.9, -0.16,  0.12, amp * 0.85, 7.0, 5.5);
-
-    let ribbon_body = r1.x * 0.32 + r2.x * 0.36 + r3.x * 0.26 + r4.x * 0.18;
-    let ribbon_edges = r1.y * 0.24 + r2.y * 0.26 + r3.y * 0.19 + r4.y * 0.13;
-
-    var col = base_col;
-    let veil_factor = clamp(ribbon_body * 0.64 * u.wave_glow, 0.0, 0.78);
-    col = mix(col, u.ribbon_tint.rgb, veil_factor);
-    col += u.ribbon_tint.rgb * (ribbon_edges * 0.45 * u.wave_glow);
+    let silk = ribbons(in.height - y, in.glint, in.phase);
+    let veil = clamp(silk.x * 0.64 * u.wave_glow, 0.0, 0.78);
+    var col = mix(base_col, u.ribbon_tint.rgb, veil);
+    col += u.ribbon_tint.rgb * (silk.y * 0.45 * u.wave_glow);
 
     // 3. Floating bokeh sparkle motes
     if (u.motes_intensity > 0.01 && uv.y > 0.02 && uv.y < 0.95) {
         let aspect = u.viewport_size.x / max(1.0, u.viewport_size.y);
-        let motes = evaluate_floating_motes(
-            uv,
-            aspect,
-            t,
-            u.scroll_offset * u.scroll_parallax,
-            u.gyro_offset * u.gyro_strength,
-        );
-        col += u.ribbon_tint.rgb * (motes * u.motes_intensity);
+        let p = vec2f(uv.x * aspect, uv.y);
+        let near = mote(p * 6.5 + in.drift.xy, 0.0, 1.15, t);
+        let far = mote(p * 10.5 + in.drift.zw, 37.0, 0.78, t);
+        let mask = smoothstep(0.02, 0.25, uv.y) * (1.0 - smoothstep(0.32, 0.95, uv.y));
+        col += u.ribbon_tint.rgb * ((near * 0.20 + far * 0.12) * mask * u.motes_intensity);
     }
 
     // Subtle deep-corner vignetting
-    let corner_d = vec2<f32>((uv.x - 0.5) * 1.15, max(0.0, uv.y - 0.48) * 1.55);
+    let corner_d = vec2f((uv.x - 0.5) * 1.15, max(0.0, uv.y - 0.48) * 1.55);
     let vig = 1.0 - clamp(dot(corner_d, corner_d) * 0.30, 0.0, 0.32);
     col *= vig;
 
-    col = apply_hue_sat_bright(col, u.hue_shift_rad, u.saturation, u.brightness);
-    let dither = (hash12(in.position.xy) - 0.5) / 255.0;
-    col = clamp(col + vec3<f32>(dither), vec3<f32>(0.0), vec3<f32>(1.0));
-
-    return output_color(col, u.bg_alpha);
+    let seed = hash_seed(in.position.xyx * 0.1031);
+    let dither = (fract((seed.x + seed.y) * seed.z) - 0.5) / 255.0;
+    return output_color(saturate(grade(col) + dither), u.bg_alpha);
 }

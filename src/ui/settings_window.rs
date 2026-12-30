@@ -39,6 +39,7 @@ use crate::renderer::{ColorTarget, RendererError};
 
 const UI_RECT_SHADER: &str = concat!(
     include_str!("../../assets/shaders/color.wgsl"),
+    include_str!("../../assets/shaders/sdf.wgsl"),
     include_str!("../../assets/shaders/ui_rect.wgsl"),
 );
 const UI_PLANE_SHADER: &str = include_str!("../../assets/shaders/ui_plane.wgsl");

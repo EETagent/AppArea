@@ -3,7 +3,7 @@
 // crystal orb with luminous inner Fresnel halo, crisp icy-white outer rim, and upper glass sheen.
 
 struct FolderSphereInstance {
-    center_px: vec2<f32>,
+    center_px: vec2f,
     radius_px: f32,
     progress: f32,
 };
@@ -12,30 +12,21 @@ struct FolderSphereInstance {
 var<storage, read> spheres: array<FolderSphereInstance>;
 
 struct SphereOut {
-    @builtin(position) position: vec4<f32>,
-    @location(0) screen_px: vec2<f32>,
+    @builtin(position) position: vec4f,
+    @location(0) screen_px: vec2f,
 };
 
 @vertex
 fn vs_main(@builtin(vertex_index) vid: u32) -> SphereOut {
-    var pos = array<vec2<f32>, 3>(
-        vec2<f32>(-1.0, -3.0),
-        vec2<f32>( 3.0,  1.0),
-        vec2<f32>(-1.0,  1.0),
-    );
-    let ndc = pos[vid];
-    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-
-    var out: SphereOut;
-    out.position = vec4<f32>(ndc, 0.96, 1.0);
-    out.screen_px = uv * scene.viewport_size;
-    return out;
+    let uv = vec2f(f32(vid & 1u), f32(vid == 0u)) * 2.0;
+    let ndc = uv * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0);
+    return SphereOut(vec4f(ndc, 0.96, 1.0), uv * scene.viewport_size);
 }
 
 @fragment
-fn fs_main(in: SphereOut) -> @location(0) vec4<f32> {
+fn fs_main(in: SphereOut) -> @location(0) vec4f {
     let sp = spheres[0];
-    let prog = clamp(sp.progress, 0.0, 1.0);
+    let prog = saturate(sp.progress);
     if (prog <= 0.001 || sp.radius_px <= 1.0) {
         discard;
     }
@@ -45,21 +36,27 @@ fn fs_main(in: SphereOut) -> @location(0) vec4<f32> {
     let aa = max(0.0025, 1.35 / sp.radius_px);
 
     // Subtle dark-tinted peripheral backdrop dimming + soft outer contact shadow around sphere
+    let bg_dim_col = scene.theme_deep.rgb * 0.28;
+    let lip_width = max(0.0045, aa * 1.8);
+    // Beyond four Gaussian widths only the uniform vignette is visible.
+    if (r > 1.0 + 4.0 * max(0.055, lip_width)) {
+        if (0.09 * prog <= 0.001) { discard; }
+        return output_color(bg_dim_col, 0.09 * prog);
+    }
     let outside_mask = smoothstep(1.0 - aa, 1.0 + aa, r);
     let outer_shadow = gaussian(max(0.0, r - 1.0) / 0.055) * 0.22 * outside_mask;
     let bg_dim_a = (0.09 * outside_mask + outer_shadow) * prog;
-    let bg_dim_col = scene.theme_deep.rgb * 0.28;
 
     // Inside the giant ultra-clear PS Vita crystal sphere (Screenshot 2: deep blue & wave shine right through!)
     let inside_mask = 1.0 - outside_mask;
-    let glass_tint = mix(scene.theme_tint.rgb, vec3<f32>(0.74, 0.90, 1.0), 0.34);
-    let rim_white = mix(scene.theme_tint.rgb, vec3<f32>(0.92, 0.97, 1.0), 0.68);
+    let glass_tint = mix(scene.theme_tint.rgb, vec3f(0.74, 0.90, 1.0), 0.34);
+    let rim_white = mix(scene.theme_tint.rgb, vec3f(0.92, 0.97, 1.0), 0.68);
 
     // Velvety luminous inner Fresnel halo hugging the inside of the giant crystal circle
-    let r_clamped = clamp(r, 0.0, 1.0);
+    let r_clamped = saturate(r);
     let broad_halo = pow(r_clamped, 3.8) * 0.23;
     let inner_rim_glow = pow(r_clamped, 10.5) * 0.30;
-    let outer_lip = gaussian((r - 0.996) / max(0.0045, aa * 1.8)) * 0.54;
+    let outer_lip = gaussian((r - 0.996) / lip_width) * 0.54;
 
     // Subtle translucent upper-dome glass sheen & lower caustic (screen +Y is DOWN, so top is p.y < 0)
     let top_crescent = (1.0 - smoothstep(-0.88, -0.22, p.y))
@@ -79,19 +76,16 @@ fn fs_main(in: SphereOut) -> @location(0) vec4<f32> {
         0.72,
     ) * prog;
 
-    let sphere_col = clamp(
-        mix(glass_tint * 0.78, rim_white, clamp(broad_halo * 1.5 + inner_rim_glow * 1.4 + outer_lip, 0.0, 1.0))
-            + vec3<f32>(1.0) * (top_crescent * 0.16 + outer_lip * 0.24 + lower_caustic * 0.18),
-        vec3<f32>(0.0),
-        vec3<f32>(1.0),
-    );
+    let rim = saturate(broad_halo * 1.5 + inner_rim_glow * 1.4 + outer_lip);
+    let highlight = top_crescent * 0.16 + outer_lip * 0.24 + lower_caustic * 0.18;
+    let sphere_col = saturate(mix(glass_tint * 0.78, rim_white, rim) + highlight);
 
     // Combine sphere + outside vignette cleanly
-    let total_a = clamp(sphere_a + bg_dim_a * (1.0 - sphere_a), 0.0, 1.0);
+    let total_a = saturate(sphere_a + bg_dim_a * (1.0 - sphere_a));
     if (total_a <= 0.001) {
         discard;
     }
     let premul_srgb = sphere_col * sphere_a + bg_dim_col * bg_dim_a * (1.0 - sphere_a);
-    let final_srgb = clamp(premul_srgb / max(0.001, total_a), vec3<f32>(0.0), vec3<f32>(1.0));
+    let final_srgb = saturate(premul_srgb / total_a);
     return output_color(final_srgb, total_a);
 }

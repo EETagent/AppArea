@@ -3,8 +3,8 @@
 // hinged on the left edge, receding smoothly into depth exactly like PS Vita firmware.
 
 struct ParentPlaneUniforms {
-    mvp: mat4x4<f32>,
-    fade_params: vec4<f32>, // x = base_alpha, y = fade_start_u, z = fade_end_u, w = unused
+    mvp: mat4x4f,
+    fade_params: vec4f, // x = base_alpha, y = fade_start_u, z = fade_end_u, w = unused
 };
 
 @group(0) @binding(0) var<uniform> u_plane: ParentPlaneUniforms;
@@ -12,17 +12,17 @@ struct ParentPlaneUniforms {
 @group(0) @binding(2) var s_parent: sampler;
 
 struct VsOut {
-    @builtin(position) clip_pos: vec4<f32>,
-    @location(0) uv: vec2<f32>,
+    @builtin(position) clip_pos: vec4f,
+    @location(0) uv: vec2f,
 };
 
 @vertex
 fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
-    let uv = vec2<f32>(f32(vid & 1u), f32(vid >> 1u));
+    let uv = vec2f(f32(vid & 1u), f32(vid >> 1u));
 
     // Plane lies in local XY [0..1] x [-0.5..0.5], hinged along the left edge x = 0.0
     // and rotated into depth (+Z/-Z) by `u_plane.mvp`.
-    let local_pos = vec4<f32>(uv.x, 0.5 - uv.y, 0.0, 1.0);
+    let local_pos = vec4f(uv.x, 0.5 - uv.y, 0.0, 1.0);
     var out: VsOut;
     out.clip_pos = u_plane.mvp * local_pos;
     out.uv = uv;
@@ -30,7 +30,7 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 }
 
 @fragment
-fn fs_main(v: VsOut) -> @location(0) vec4<f32> {
+fn fs_main(v: VsOut) -> @location(0) vec4f {
     let sample_col = textureSample(t_parent, s_parent, v.uv);
     // Smooth PS Vita depth fade from left edge receding behind the active sub-page
     let depth_fade = 1.0 - smoothstep(u_plane.fade_params.y, u_plane.fade_params.z, v.uv.x);
