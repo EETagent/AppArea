@@ -184,10 +184,14 @@ impl LabelRenderer {
                 } else {
                     req.center_x_px - cached.measured_width_px * 0.5
                 };
+                // Glyphon bins X per glyph and truncates Y per area. Snap the shaped
+                // line once so floating bubbles can't change glyphs or shadow spacing.
+                let left = left.round();
+                let top = req.top_y_px.round();
                 let area = |offset: f32, rgb, alpha: f32| TextArea {
                     buffer: &cached.buffer,
                     left,
-                    top: req.top_y_px + offset * req.scale_factor.max(1.0),
+                    top: top + (offset * req.scale_factor.max(1.0)).round(),
                     scale: 1.0,
                     bounds,
                     default_color: self.target.glyph_color(rgb, (alpha * 255.0) as u8),

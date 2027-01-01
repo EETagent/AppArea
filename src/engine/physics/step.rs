@@ -16,8 +16,12 @@ const APP_REORDER_DWELL_SECS: f64 = 0.11;
 const FOLDER_REORDER_DWELL_SECS: f64 = 0.22;
 const FOLDER_DRAG_OUT_DWELL_SECS: f64 = 0.18;
 
+pub(super) const FLOAT_AMPLITUDE: f64 = 3.8;
+pub(super) const VERTICAL_FLOAT: f64 = 1.18;
+pub(super) const BREATH_AMPLITUDE: f64 = 0.015;
+
 fn ambient_offset(phase: f64, amount: f64) -> [f64; 2] {
-    let amplitude = amount * 3.8;
+    let amplitude = amount * FLOAT_AMPLITUDE;
     [
         ((phase * 1.18).sin() * 0.68 + (phase * 0.63 + 1.4).sin() * 0.32) * amplitude,
         ((phase * 0.96 + 0.5).cos() * 0.70 + (phase * 1.52).sin() * 0.30) * amplitude,
@@ -27,6 +31,7 @@ fn ambient_offset(phase: f64, amount: f64) -> [f64; 2] {
 impl BubbleBody {
     pub(super) fn place(&mut self, pos: [f64; 2], scale: f64, scale_vel: f64) {
         self.pos = pos;
+        self.label_rest = None;
         self.vel = [0.0; 2];
         self.prev_vel = [0.0; 2];
         self.scale = scale;
@@ -67,6 +72,7 @@ impl BubbleBody {
     }
 
     fn drag(&mut self, center: Point2, scale: f64, settings: &VitaSettings, dt: f64) {
+        self.label_rest = None;
         let k = 620.0_f64;
         let acc = self.follow([center.x, center.y], k, 2.0 * k.sqrt() * 0.76, dt);
         self.scale_vel += ((scale - self.scale) * 340.0 - self.scale_vel * 23.0) * dt;
@@ -668,6 +674,7 @@ impl VitaPhysicsEngine {
             }
 
             if self.is_dismissing {
+                body.label_rest = None;
                 let from_center = [
                     body.dismiss_start_pos[0] - center_pt[0],
                     body.dismiss_start_pos[1] - center_pt[1],
@@ -749,8 +756,13 @@ impl VitaPhysicsEngine {
             // 1. Multi-harmonic organic Lissajous buoyancy
             let t_phase = self.elapsed_time + body.phase_offset;
             let [float_x, float_y] = ambient_offset(t_phase, settings.ambient_float_amount);
-            let float_y = float_y * 1.18;
-            let breath_scale = 1.0 + (t_phase * 1.35).sin() * 0.015 * settings.ambient_float_amount;
+            let float_y = float_y * VERTICAL_FLOAT;
+            let breath_scale =
+                1.0 + (t_phase * 1.35).sin() * BREATH_AMPLITUDE * settings.ambient_float_amount;
+            body.label_rest = Some(Point2::new(
+                base_target[0],
+                base_target[1] + metrics.bubble_radius * edit_zoom,
+            ));
             let idle_rock_x = (t_phase * 0.92 + 0.4).sin() * 0.036 * settings.ambient_float_amount;
             let idle_rock_y = (t_phase * 0.78 + 1.1).cos() * 0.036 * settings.ambient_float_amount;
             let idle_roll_z = (t_phase * 0.85).sin() * 0.015 * settings.ambient_float_amount;
@@ -1043,6 +1055,10 @@ impl VitaPhysicsEngine {
             let float_y = float_y * 1.15 * open_p;
             let breath_scale =
                 1.0 + (t_phase * 1.35).sin() * 0.014 * settings.ambient_float_amount * open_p;
+            body.label_rest = Some(Point2::new(
+                base_target[0],
+                base_target[1] + fm.bubble_radius * (0.24 + 0.76 * open_p),
+            ));
 
             let mut hover_offset = [0.0, 0.0];
             let mut target_scale = (0.24 + 0.76 * open_p) * breath_scale;
@@ -1179,8 +1195,13 @@ impl VitaPhysicsEngine {
 
             let t_phase = self.elapsed_time + body.phase_offset;
             let [float_x, float_y] = ambient_offset(t_phase, settings.ambient_float_amount);
-            let float_y = float_y * 1.18;
-            let breath_scale = 1.0 + (t_phase * 1.35).sin() * 0.015 * settings.ambient_float_amount;
+            let float_y = float_y * VERTICAL_FLOAT;
+            let breath_scale =
+                1.0 + (t_phase * 1.35).sin() * BREATH_AMPLITUDE * settings.ambient_float_amount;
+            body.label_rest = Some(Point2::new(
+                base_target[0],
+                base_target[1] + metrics.bubble_radius,
+            ));
             let mut hover_offset = [0.0, 0.0];
             let mut target_scale = breath_scale;
             let mut target_rot_x =

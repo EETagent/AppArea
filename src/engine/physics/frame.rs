@@ -1,3 +1,4 @@
+use super::step::{BREATH_AMPLITUDE, FLOAT_AMPLITUDE, VERTICAL_FLOAT};
 use super::{BubbleBody, BubbleRenderState, VitaPhysicsEngine};
 use crate::config::settings::VitaSettings;
 use crate::config::{GridItem, MAX_FOLDER_ITEMS};
@@ -9,12 +10,40 @@ use crate::engine::layout::{EditChromeMetrics, FolderViewMetrics, Point2, Size2,
 use crate::engine::search::{SearchRenderState, SearchViewMetrics};
 
 impl BubbleRenderState<'_> {
-    fn from_body(body: Option<&BubbleBody>, is_focused: bool, tilt: f32) -> Self {
+    fn from_body(
+        body: Option<&BubbleBody>,
+        screen_center: Point2,
+        radius: f64,
+        float: f64,
+        is_focused: bool,
+        tilt: f32,
+    ) -> Self {
         let squash = body.map_or(0.0, |b| b.squash);
         let squash_y = (1.0 + squash).max(0.74).sqrt() as f32;
+        let scale = body.map_or(1.0, |b| b.scale.max(0.01) as f32);
+        let mut label_anchor = Point2::new(
+            screen_center.x,
+            screen_center.y + radius * f64::from(scale * squash_y),
+        );
+        // Hold text at the slot during idle float and breathing. Ease back to the
+        // moving rim for larger spring excursions, preserving any launch slide.
+        if float > 0.0
+            && let Some(b) = body
+            && let Some(rest) = b.label_rest
+        {
+            let dx = b.pos[0] - rest.x;
+            let dy = label_anchor.y - rest.y;
+            let idle = float * (FLOAT_AMPLITUDE * VERTICAL_FLOAT + radius * BREATH_AMPLITUDE);
+            let follow = smoothstep(idle, 2.0 * idle, dx.abs().max(dy.abs()));
+            label_anchor.x -= dx * (1.0 - follow);
+            label_anchor.y -= dy * (1.0 - follow);
+        }
         let focus_glow = if is_focused { 0.72 } else { 0.0 };
         Self {
-            scale: body.map_or(1.0, |b| b.scale.max(0.01) as f32),
+            screen_center,
+            label_anchor,
+            radius,
+            scale,
             squash_x: 1.0 / squash_y,
             squash_y,
             hover_glow: body.map_or(0.0, |b| b.hover_glow as f32).max(focus_glow),
@@ -215,13 +244,18 @@ impl VitaPhysicsEngine {
                     name: item.name(),
                     global_index: idx,
                     page,
-                    screen_center: pos,
-                    radius: metrics.bubble_radius,
                     alpha,
                     label_alpha,
                     shadow_boost: shadow_mult,
                     is_dragging: is_drag,
-                    ..BubbleRenderState::from_body(body, is_focused, other_tilt_kick_y)
+                    ..BubbleRenderState::from_body(
+                        body,
+                        pos,
+                        metrics.bubble_radius,
+                        settings.ambient_float_amount,
+                        is_focused,
+                        other_tilt_kick_y,
+                    )
                 };
                 match item {
                     GridItem::App(_) => home_app_bubbles.push(bubble),
@@ -308,13 +342,18 @@ impl VitaPhysicsEngine {
                     app_id: &app.id,
                     name: &app.name,
                     global_index: slot,
-                    screen_center: pos,
-                    radius: fm.bubble_radius,
                     alpha: member_alpha,
                     label_alpha: label_a,
                     shadow_boost,
                     is_dragging: is_drag,
-                    ..BubbleRenderState::from_body(body, is_focused, other_tilt_kick_y)
+                    ..BubbleRenderState::from_body(
+                        body,
+                        pos,
+                        fm.bubble_radius,
+                        settings.ambient_float_amount,
+                        is_focused,
+                        other_tilt_kick_y,
+                    )
                 });
             }
 
@@ -398,12 +437,17 @@ impl VitaPhysicsEngine {
                     app_id: &m.app.id,
                     name: &m.app.name,
                     global_index: slot,
-                    screen_center: pos,
-                    radius: metrics.bubble_radius,
                     alpha: item_alpha,
                     label_alpha: label_a,
                     shadow_boost,
-                    ..BubbleRenderState::from_body(body, is_focused, other_tilt_kick_y)
+                    ..BubbleRenderState::from_body(
+                        body,
+                        pos,
+                        metrics.bubble_radius,
+                        settings.ambient_float_amount,
+                        is_focused,
+                        other_tilt_kick_y,
+                    )
                 });
                 folder_names.push(m.folder_name.as_deref());
             }

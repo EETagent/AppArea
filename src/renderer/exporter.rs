@@ -514,6 +514,47 @@ mod tests {
     }
 
     #[test]
+    fn floating_app_labels_and_shadows_remain_pixel_stable() {
+        let mut exporter = HeadlessExporter::new().unwrap();
+        let mut apps = MockBackend::new().scan_applications();
+        apps.truncate(2);
+        apps[0].name = "Messenger".into();
+        apps[1].name = "Migration Assistant".into();
+        let mut engine = VitaPhysicsEngine::new();
+        engine.set_apps(apps);
+        let themes = ThemeRegistry::default();
+        let vp = Size2::new(768.0, 432.0);
+        // Isolate the labels on transparent pixels below the floating icons.
+        let mut settings = VitaSettings {
+            shadow_opacity: 0.0,
+            ..VitaSettings::default()
+        };
+        let grid = VitaGridMetrics::new(vp, &settings);
+        let bottom = grid.geometry(0).position.y + grid.bubble_radius;
+        let gap_scale = grid.label_gap / settings.label_gap;
+        for scale in [1.0, 1.5, 2.0, 3.0] {
+            let width = (vp.width * scale) as u32;
+            let height = (vp.height * scale) as u32;
+            let top = ((bottom + grid.label_gap) * scale).round();
+            let start = top as usize * width as usize * 4;
+            engine.snap_to_steady_state(0, vp, &settings);
+            engine.background_alpha = 0.0;
+            // Straddle glyphon's truncation boundary within a single physical pixel.
+            let mut draw = |phase: f64| {
+                settings.label_gap = ((top + phase) / scale - bottom) / gap_scale;
+                for _ in 0..15 {
+                    engine.step(1.0 / 60.0, vp, &settings);
+                }
+                exporter.render_to_rgba(width, height, scale, &engine, &settings, &themes).unwrap()
+            };
+            let before = draw(-0.4);
+            let after = draw(0.4);
+            assert!(before[start..].chunks_exact(4).any(|p| p[3] > 0));
+            assert!(before[start..] == after[start..], "label changed at {scale}x");
+        }
+    }
+
+    #[test]
     fn wave_strip_has_even_coverage_at_fractional_scale() {
         let settings = VitaSettings::default();
         let mut engine = VitaPhysicsEngine::new();

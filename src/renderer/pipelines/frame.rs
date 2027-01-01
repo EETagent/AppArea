@@ -122,13 +122,11 @@ impl BubbleGrid<'_> {
     }
 
     fn label<'a>(&self, st: &BubbleRenderState<'a>) -> LabelDrawRequest<'a> {
-        let top =
-            st.screen_center.y + st.radius * f64::from(st.scale * st.squash_y) + self.label_gap;
         LabelDrawRequest {
             app_id: st.app_id.into(),
             text: st.name.into(),
-            center_x_px: (st.screen_center.x * self.scale) as f32,
-            top_y_px: (top * self.scale) as f32,
+            center_x_px: (st.label_anchor.x * self.scale) as f32,
+            top_y_px: ((st.label_anchor.y + self.label_gap) * self.scale) as f32,
             max_width_px: (self.label_width * self.scale) as f32,
             font_size_px: (self.font_size * self.scale) as f32,
             alpha: st.label_alpha,
@@ -523,23 +521,16 @@ impl LauncherRenderer {
                 && !st.is_launching
             {
                 let tag_font = (search_grid.font_size * 0.78).max(10.0);
-                let tag_top = st.screen_center.y
-                    + st.radius * f64::from(st.scale * st.squash_y)
-                    + search_grid.label_gap
-                    + search_grid.font_size * 1.24;
+                let label = search_grid.label(st);
                 labels.push(LabelDrawRequest {
                     app_id: format!("__search_folder_{}", st.app_id).into(),
                     text: folder_name.into(),
-                    center_x_px: (st.screen_center.x * scale) as f32,
-                    top_y_px: (tag_top * scale) as f32,
-                    max_width_px: (search_grid.label_width * scale) as f32,
+                    top_y_px: label.top_y_px + label.font_size_px * 1.24,
                     font_size_px: (tag_font * scale) as f32,
                     alpha: st.label_alpha * 0.88,
                     shadow_strength: search_grid.settings.label_shadow_strength as f32 * 1.15,
-                    scale_factor: scale as f32,
                     color: [212, 236, 255],
-                    bold: false,
-                    left_aligned: false,
+                    ..label
                 });
             }
         }

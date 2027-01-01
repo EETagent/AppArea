@@ -69,6 +69,8 @@ pub struct BubbleRenderState<'a> {
     pub global_index: usize,
     pub page: usize,
     pub screen_center: Point2,
+    /// Bottom center for the label, before adding the grid's label gap.
+    pub label_anchor: Point2,
     pub radius: f64,
     pub scale: f32,
     pub squash_x: f32,
@@ -89,6 +91,7 @@ pub struct BubbleRenderState<'a> {
 #[derive(Debug, Clone)]
 struct BubbleBody {
     pos: [f64; 2],
+    label_rest: Option<Point2>,
     vel: [f64; 2],
     prev_vel: [f64; 2],
     scale: f64,
@@ -371,6 +374,7 @@ impl VitaPhysicsEngine {
         let hash = ((seed_idx.wrapping_mul(2_654_435_761)) & 0xFFFF) as f64 / 65_535.0;
         BubbleBody {
             pos: [0.0, 0.0],
+            label_rest: None,
             vel: [0.0, 0.0],
             prev_vel: [0.0, 0.0],
             scale: 1.0,
@@ -747,6 +751,7 @@ impl VitaPhysicsEngine {
                 chrome.home_slot_transform(geom.position, page_delta, &metrics, edit_a);
             if let Some(body) = self.bodies.get_mut(item.id()) {
                 body.pos = [target_pt.x, target_pt.y];
+                body.label_rest = None;
                 body.vel = [0.0, 0.0];
                 body.prev_vel = [0.0, 0.0];
                 body.scale = edit_scale;
@@ -3449,6 +3454,47 @@ mod tests {
                 mtime_ns: 1,
             })
             .collect()
+    }
+
+    #[test]
+    fn labels_stay_still_through_idle_float_but_follow_page_motion_and_drag() {
+        let settings = VitaSettings::default();
+        let vp = Size2::new(2560.0, 1440.0);
+        let grid = VitaGridMetrics::new(vp, &settings);
+        let mut engine = VitaPhysicsEngine::new();
+        engine.set_apps(sample_apps(30));
+        engine.snap_to_steady_state(0, vp, &settings);
+        let center = grid.geometry(0).position;
+        let rest = Point2::new(center.x, center.y + grid.bubble_radius);
+        let mut drift: f64 = 0.0;
+        for _ in 0..600 {
+            engine.step(1.0 / 60.0, vp, &settings);
+            let frame = engine.build_frame_render_state(vp, &settings);
+            let bubble = &frame.home_app_bubbles[0];
+            drift = drift.max(bubble.screen_center.dist(center));
+            assert!(bubble.label_anchor.dist(rest) < 1e-6);
+        }
+        assert!(drift > 1.0);
+
+        engine.step_page(1, vp, &settings);
+        for _ in 0..5 {
+            engine.step(1.0 / 60.0, vp, &settings);
+        }
+        let assert_follows = |engine: &VitaPhysicsEngine| {
+            let frame = engine.build_frame_render_state(vp, &settings);
+            let bubble = frame.home_app_bubbles.iter().find(|b| b.global_index == 0).unwrap();
+            let bottom = bubble.screen_center.y + bubble.radius * f64::from(bubble.scale * bubble.squash_y);
+            assert!(bubble.screen_center.dist(center) > 10.0);
+            assert!(bubble.label_anchor.dist(Point2::new(bubble.screen_center.x, bottom)) < 1e-6);
+        };
+        assert_follows(&engine);
+        engine.snap_to_steady_state(0, vp, &settings);
+        assert!(engine.begin_touch_drag_lift("app.0", center, vp, &settings));
+        engine.handle_drag_move(Point2::new(center.x + 120.0, center.y), center, vp, &settings);
+        for _ in 0..5 {
+            engine.step(1.0 / 60.0, vp, &settings);
+        }
+        assert_follows(&engine);
     }
 
     #[test]
